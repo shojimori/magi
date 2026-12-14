@@ -4,8 +4,8 @@ DOCKER ?= docker
 IMAGE ?= codex-coproc:local
 WORKER ?= 1
 CONTAINER ?= codex-worker$(WORKER)
-BASE ?= /home/muse/codex-coproc
-WIKI ?= $(BASE)/wiki
+BASE ?= /var/magi/workers
+WIKI ?= /usr/local/Auto/magi/wiki
 HOST_PORT ?= $(shell expr 4500 + $(WORKER))
 
 .PHONY: help build run restart start stop down logs ps status check
