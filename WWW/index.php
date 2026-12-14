@@ -4798,7 +4798,7 @@ function renderWorkers(workers){
   const st=['running','down','idle'].includes(w.state)?w.state:'idle'; /* jsWorkerDotTypeSafe */
   if(w.kind==='local'){
    const llabel=st==='running'?'ローカル 実行中':(st==='down'?'ローカル エラー'+errReason({error:'ローカルワーカーに接続できません',error_code:'worker_down'}):'ローカル 待機中'); /* jsLocalWorkerDot: hover must say this dot is the local worker; status colors stay shared with the Codex dots, only the base differs */
-   return '<span class="wdot local '+st+'" title="'+esc(llabel)+'">L</span>';
+   return '<span class="wdot local '+st+'" title="'+esc(llabel)+'">1</span>';
   }
   const label=w.state==='running'?(typeof w.viewpoint==='string'&&w.viewpoint?w.viewpoint:'実行中'):(w.state==='down'?'エラー'+errReason({error:'理由不明（worker状態のみ）',error_code:'worker_down'}):'待機中') /* jsWorkerDownReason */; /* jsWorkerDotTypeSafe: object viewpoint/state/no must not render [object Object] */
   return '<span class="wdot '+esc(st)+'" title="'+esc(label)+'">'+esc(Number.isInteger(w.no)?w.no:'')+'</span>'; /* jsWorkerDotTypeSafe */}).join('');
