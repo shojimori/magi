@@ -715,6 +715,8 @@ function daemon_send(array $msg): ?array {
   $buf=''; while(strpos($buf,"\r\n\r\n")===false){ $c=fread($s,4096); if($c===''||$c===false) break; $buf.=$c;
     if(strlen($buf)>65536){ error_log('magi daemon send error stage=handshake_cap'); fclose($s); return null; } } // daemonHandshakeCap
   if(!preg_match('#^HTTP/1\.[01] 101\b#',$buf)){ error_log('magi daemon send error stage=handshake_status'); fclose($s); return null; } // daemonHandshakeStatus
+  $acceptExpected=base64_encode(sha1($key.'258EAFA5-E914-47DA-95CA-C5AB0DC85B11',true));
+  if(!preg_match('/^Sec-WebSocket-Accept:[ \t]*(.*)$/mi',$buf,$am)||!hash_equals($acceptExpected,trim($am[1]))) error_log('magi daemon send error stage=handshake_accept'); /* phpDaemonHandshakeAcceptLog: the 101 response's Sec-WebSocket-Accept was never checked against the key that was sent, so a peer that is not really the daemon (or a corrupted handshake) was indistinguishable from the real one; the exchange continues exactly as before — only the trace is new */
   $pending=substr($buf,strpos($buf,"\r\n\r\n")+4);
   $payload=json_encode($msg,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE);
   if($payload===false){ error_log('magi daemon send error stage=payload_encode'); fclose($s); return null; } // daemonPayloadEncode
