@@ -36,6 +36,7 @@ MAGIの自己改良ロジックは運用の中で常に意識に置いてフィ�
 - [MAGI構造化ログ 要件定義・設計書](magi-log-design.md)
 - [magi-auth-security.md](magi-auth-security.md) 認証の安全性
 - [magi-repo-migration-plan.md](magi-repo-migration-plan.md) — MAGI全ソースの専用リポジトリ引っ越し計画（保全・バックアップ目的、配置3分離、ブランチ運用、2026-12-14 MAGI議論）
+- [magi-qwen4-closed-worker.md](magi-qwen4-closed-worker.md) — Qwen4クローズドモードワーカーの未決事項（調整役は案C、閉域の強化定義、翻訳が初期主力用途、二軸ルーティング、2026-12-14 MAGI議論）
 - [kol-mcp.md](kol-mcp.md) — MCP＋SPAハイブリッド前提チェック（条件付き妥当、共通業務API、段階公開）
 - [KOL審査基準・足切り・戦力外通告](kol-screening.md)
 - [MAGI成果物の受け取り方法](magi-artifact-delivery.md) — /output→PC0007検証・一次保管→MRD自動転送。GCSは現段階不採用（2026-12-13、3対0）
