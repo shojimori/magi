@@ -22,7 +22,7 @@ SSH = ["ssh", "-i", "/home/hatch/.ssh/id_ed25519", "-o", "IdentitiesOnly=yes",
        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
        "muse@ssh.j2b-inc.com"]
 # chat DBはwww-data所有のため、WebUIと同じwww-dataで実行する（パスワード不要）
-HELPER = "sudo -n -u www-data php /home/muse/codex-coproc/magi-chat-cli.php"
+HELPER = "sudo -n -u www-data php /usr/local/Auto/magi/PHP/magi-chat-cli.php"
 
 
 def remote(args, stdin_text=None):
