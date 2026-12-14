@@ -26,6 +26,7 @@ build:
 define run_container
 $(DOCKER) run -d --name "$(CONTAINER)" --restart unless-stopped \
   -e CODEX_HOME=/codex-home \
+  -e RUST_LOG=error,codex_app_server_transport=warn \
   -p "127.0.0.1:$(HOST_PORT):4500" \
   --mount "type=bind,src=$(BASE)/worker$(WORKER)/codex-home,dst=/codex-home" \
   --mount "type=bind,src=$(WIKI),dst=/wiki" \
