@@ -703,7 +703,10 @@ function daemon_send(array $msg): ?array {
   $s=@stream_socket_client('tcp://127.0.0.1:4510',$e,$es,5); if(!$s){ error_log('magi daemon send error stage=connect'); return null; } /* phpDaemonStageLog: silent null returns must name their stage */
   stream_set_timeout($s,5);
   $key=base64_encode(random_bytes(16));
-  $hs="GET / HTTP/1.1\r\nHost: 127.0.0.1:4510\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n";
+  $csRaw=is_link(MAGI_CLIENT_SECRET) ? false : @file_get_contents(MAGI_CLIENT_SECRET,false,null,0,8193);
+  $clientSecret=($csRaw===false||strlen($csRaw)>8192) ? '' : trim($csRaw);
+  if(!preg_match('#^[A-Za-z0-9._~+/=:-]{1,4096}$#',$clientSecret)){ error_log('magi daemon send error stage=client_secret'); fclose($s); return null; } /* phpDaemonClientSecretLog: an unreadable or malformed client secret fails the send before the handshake instead of connecting without it; the value is never logged */
+  $hs="GET / HTTP/1.1\r\nHost: 127.0.0.1:4510\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nX-Magi-Client-Secret: $clientSecret\r\n\r\n";
   // daemonWriteAll: partial fwrite must not truncate handshake/payload
   $writeAll=function(string $bytes) use ($s){ $off=0; $n=strlen($bytes);
     while($off<$n){ $w=@fwrite($s,substr($bytes,$off));

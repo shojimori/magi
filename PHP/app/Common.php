@@ -6,6 +6,7 @@ class Common
 {
     public const base_dir = MAGI_WORKERS_DIR;
     public const client_port = 4510;
+    public const client_secret_path = MAGI_CLIENT_SECRET;
     public const db_path = MAGI_QUEUE_DB;
     public const finish_completed = 'completed';
     public const finish_daemon_restart = 'daemon_restart';
