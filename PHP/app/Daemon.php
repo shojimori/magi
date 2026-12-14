@@ -65,6 +65,7 @@ class Daemon extends Common
     public $claimIdSkipSeen;
     public $spaVersionUnreadable;
     public $selectFailSeen;
+    public $localClaimRaceSeen;
     public $workerStateSig;
     public $workers;
     public $diagStore;
@@ -95,6 +96,7 @@ class Daemon extends Common
         $this->claimIdSkipSeen = [];
         $this->spaVersionUnreadable = false;
         $this->selectFailSeen = false;
+        $this->localClaimRaceSeen = false;
         $this->workerStateSig = null;
         $this->spaVersion = $this->readSpaVersion();
         $this->nextSpaCheck = 0;
@@ -162,6 +164,7 @@ class Daemon extends Common
             'task_started_epoch' => null,
             'rpc_id' => 0,
             'pending' => [],
+            'local_read_error_seen' => false,
         ];
     }
 
@@ -521,6 +524,10 @@ class Daemon extends Common
         $row = $st->fetch(PDO::FETCH_ASSOC);
         $id = $row === false ? 0 : ((is_int($row['id']) || (is_string($row['id']) && preg_match('/^[0-9]{1,15}$/', trim($row['id'])))) ? (int) $row['id'] : 0);
         if ($id <= 0) {
+            if (!$this->localClaimRaceSeen) {
+                $this->localClaimRaceSeen = true;
+                $this->logger->debug('local claim recheck found no claimable row after a successful peek; connected socket closed without a claim (' . __LINE__ . ')'); /* daemonLocalClaimRaceLog: the peek/claim race discarded a connected endpoint with no trace, so a closed task vanishing between the two selects (cancelled or finished via another path) was invisible */
+            }
             $this->db->exec('COMMIT');
             fclose($sock);
             return;
@@ -537,7 +544,11 @@ class Daemon extends Common
         $w['task_started_epoch'] = time();
         $w['result_parts'] = [];
         $w['buf'] = '';
+        $w['local_read_error_seen'] = false;
         $task = $this->taskRow($id);
+        if ($task === false) {
+            $this->logger->debug('task=' . $id . ' local claimed row vanished before request build; request sent with an empty prompt (' . __LINE__ . ')'); /* daemonLocalTaskRowLostLog: a claimed closed task whose row could no longer be read was sent to the local worker with an empty prompt and no trace */
+        }
         $this->notify(self::event_started, $task);
         $body = $this->JSON_ENCODE([
             'model' => self::local_model,
@@ -581,6 +592,10 @@ class Daemon extends Common
         }
         $chunk = @fread($w['sock'], 8192);
         if ($chunk === false) {
+            if (empty($w['local_read_error_seen'])) {
+                $w['local_read_error_seen'] = true;
+                $this->logger->debug($name . ' local response read error task=' . $w['task_id'] . '; treated as no data until eof/timeout (' . __LINE__ . ')'); /* daemonLocalReadErrorLog: an fread failure on the local response stream collapsed into the same empty read as 'no data yet', so a broken stream surfaced only as a generic task timeout long afterwards */
+            }
             $chunk = '';
         }
         if ($chunk !== '') {
@@ -1960,9 +1975,7 @@ class Daemon extends Common
             }
             $originOk = (($this->clients[$cid]['origin'] ?? '') === 'https://magi.mysacca.ai');
             if (!$originOk) {
-                if ($type === 'client_diag') {
-                    $this->diagStore->counters['rejected_origin']++;
-                }
+                $this->diagStore->counters['rejected_origin']++; /* clientDiagControlOriginCounter: control events (mode/list/clear) rejected for a wrong origin left no counter at all, unlike diag events proper; the counter is this subsystem's designed visibility and no reply is sent either way */
                 return;
             }
             $this->diagSweep();
