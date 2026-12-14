@@ -8,14 +8,15 @@
 // jobDir/ai.json: {instruction, project_id, username, aspect,
 //   duration_sec, subtitles, assets:[{hash,name,prompt}]}
 declare(strict_types=1);
+require_once __DIR__ . '/paths.php';
 require __DIR__ . '/magi-movie-lib.php';
 
-$WEBUI_DATA = '/home/muse/codex-coproc/webui-data';
-$QUEUE_DB = '/home/muse/codex-coproc/queue.sqlite3';
+$WEBUI_DATA = MAGI_STATE_DIR;
+$QUEUE_DB = MAGI_QUEUE_DB;
 $jobDir = $argv[1] ?? '';
 /* movieBoundedJson: only job dirs under movie-renders, one arg only */
 $jobReal = $jobDir === '' ? false : realpath($jobDir);
-$renderRoot = realpath($WEBUI_DATA . '/movie-renders');
+$renderRoot = realpath(MAGI_MOVIE_OUTPUT_DIR);
 if (count($argv) !== 2 || $jobReal === false || $renderRoot === false
     || strpos($jobReal, $renderRoot . '/') !== 0 || !is_dir($jobReal)) {
   fwrite(STDERR, "usage: magi-movie-ai.php <jobDir>\n"); exit(2); }
@@ -167,7 +168,7 @@ try {
   // Save as the project's movie_edit (editor reflects the AI edit).
   // The temp entry (pid=0) is shared by every account: only the
   // operator's own jobs may write it.
-  $opCfg = movie_json_file('/home/muse/codex-coproc/webui-config.json', 65536); /* movieBoundedJson */
+  $opCfg = movie_json_file(MAGI_CONFIG_FILE, 65536); /* movieBoundedJson */
   $sharedEntryWritable = $pid > 0
     || (is_string($ai['username'] ?? null) ? $ai['username'] : '')
        === (is_array($opCfg) && is_string($opCfg['username'] ?? null) ? $opCfg['username'] : 'magi');
@@ -195,10 +196,10 @@ try {
   if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
 
   movie_status_write($jobDir, ['state' => 'bundling', 'progress' => 0, 'cuts' => count($movieEdit['cuts'])]);
-  movie_render_prepare($jobDir, $movieEdit, $subtitles, $WEBUI_DATA . '/assets', in_array($ai['subtitle_font'] ?? null, ['', 'notosansjp', 'notoserifjp', 'notosansmono', 'notosans', 'notoserif','notosansmonocjkjp','zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'], true) ? $ai['subtitle_font'] : '');
+  movie_render_prepare($jobDir, $movieEdit, $subtitles, MAGI_ASSETS_DIR, in_array($ai['subtitle_font'] ?? null, ['', 'notosansjp', 'notoserifjp', 'notosansmono', 'notosans', 'notoserif','notosansmonocjkjp','zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'], true) ? $ai['subtitle_font'] : '');
   if (is_link($jobDir . '/render.log')) @unlink($jobDir . '/render.log'); /*movieJobLinkSafe*/
   $cmd = 'HOME=' . escapeshellarg($jobDir) . ' /usr/bin/node '
-    . escapeshellarg('/home/muse/codex-coproc/remotion/render.mjs') . ' ' . escapeshellarg($jobDir)
+    . escapeshellarg(MAGI_REMOTION_DIR . '/render.mjs') . ' ' . escapeshellarg($jobDir)
     . ' >> ' . escapeshellarg($jobDir . '/render.log') . ' 2>&1';
   exec($cmd, $out, $code);
   if ($code !== 0) {

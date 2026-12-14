@@ -5,10 +5,11 @@
 // Usage: php magi-chat-orchestrator.php <chat_id>
 declare(strict_types=1);
 
-$WEBUI_DB = '/home/muse/codex-coproc/webui-data/webui.sqlite3';
-$QUEUE_DB = '/home/muse/codex-coproc/queue.sqlite3';
-$DATA_DIR = '/home/muse/codex-coproc/webui-data';
-require_once '/home/muse/codex-coproc/magi-movie-lib.php';
+require_once __DIR__ . '/paths.php';
+$WEBUI_DB = MAGI_WEBUI_DB;
+$QUEUE_DB = MAGI_QUEUE_DB;
+$DATA_DIR = MAGI_STATE_DIR;
+require_once __DIR__ . '/magi-movie-lib.php';
 
 /* orchBoundedJson: strict chat_id, 1.9 must not round to chat 1 */
 $chatIdRaw = $argv[1] ?? '';
@@ -299,7 +300,7 @@ catch (PDOException $e) { if ($i >= 10 || strpos($e->getMessage(), 'locked') ===
 // worker{i} dirs (setfacl -m u:www-data:--x); codex-home stays 700.
 function collect_chat_images(array $taskRows, array $texts): array {
 global $DATA_DIR;
-$imageDir = $DATA_DIR. '/images';
+$imageDir = MAGI_IMAGES_DIR;
 /* orchCollectDirSafe: planted symlink/mkdir failure must not redirect collected images; worker names are workerN only */
 if (is_link($imageDir) || (!is_dir($imageDir) && !@mkdir($imageDir, 0770, true) && !is_dir($imageDir))) return [];
 $workers = [];
@@ -309,10 +310,10 @@ $candidates = []; // host path => display name
 $mentioned = false;
 $addCandidate = function (string $hostPath, string $name) use (&$candidates): void {
 if (count($candidates) >= 64) return; /* orchCollectBounded */
-if (!preg_match('#^/home/muse/codex-coproc/worker[0-9]+/(workspace|output)/#', $hostPath)) return;
+if (!preg_match('#^' . preg_quote(MAGI_WORKERS_DIR, '#') . '/worker[0-9]+/(workspace|output)/#', $hostPath)) return;
 $real = realpath($hostPath);
 if ($real === false || !is_file($real)) return;
-if (!preg_match('#^/home/muse/codex-coproc/worker[0-9]+/(workspace|output)/#', $real)) return;
+if (!preg_match('#^' . preg_quote(MAGI_WORKERS_DIR, '#') . '/worker[0-9]+/(workspace|output)/#', $real)) return;
 $candidates[$real] = $name;
 };
 // 1) Paths mentioned in the answer text.
@@ -323,8 +324,8 @@ $wp = urldecode($wp);
 if (strpos(basename($wp), 'reference-') === 0) continue;
 $mentioned = true;
 foreach ($workers as $w) {
-if (strpos($wp, '/workspace/output/') === 0) $host = "/home/muse/codex-coproc/$w/output/". substr($wp, strlen('/workspace/output/'));
-else $host = "/home/muse/codex-coproc/$w/workspace/". substr($wp, strlen('/workspace/'));
+if (strpos($wp, '/workspace/output/') === 0) $host = MAGI_WORKERS_DIR. "/$w/output/". substr($wp, strlen('/workspace/output/'));
+else $host = MAGI_WORKERS_DIR. "/$w/workspace/". substr($wp, strlen('/workspace/'));
 $addCandidate($host, basename($wp));
 }
 }
@@ -340,7 +341,7 @@ $to = strtotime(sstr(/* orchStringStrict */ $r['finished_at']?? ''));
 if ($from === false || $to === false || $to < $from) continue; /*orchCollectWindowSafe: invalid window must not collect every old image*/
 /* orchCollectBounded: stream worker dirs with a scan cap; glob loaded every entry into memory */
 $scanned = 0;
-foreach (["/home/muse/codex-coproc/$w/workspace", "/home/muse/codex-coproc/$w/output"] as $base) {
+foreach ([MAGI_WORKERS_DIR. "/$w/workspace", MAGI_WORKERS_DIR. "/$w/output"] as $base) {
 $dh = is_link($base) ? false : @opendir($base); if ($dh === false) continue;
 while (($en = readdir($dh)) !== false) {
 if ($en === '.' || $en === '..') continue;
@@ -424,8 +425,10 @@ global $DATA_DIR;
 // Only generated images / saved assets may be distributed as references;
 // reject traversal and symlinks escaping those directories.
 if (!preg_match('#^(images|assets)/[A-Za-z0-9._-]+$#', $e['image_file'])) return null;
-$base = realpath($DATA_DIR. '/'. explode('/', $e['image_file'])[0]);
-$path = realpath($DATA_DIR. '/'. $e['image_file']);
+$seg = explode('/', $e['image_file'])[0];
+$segBase = $seg === 'images' ? MAGI_IMAGES_DIR : MAGI_ASSETS_DIR;
+$base = realpath($segBase);
+$path = realpath($segBase. '/'. substr($e['image_file'], strlen($seg) + 1));
 if ($base === false || $path === false || !is_file($path)) return null;
 if (strpos($path, $base. '/') !== 0) return null;
 return [$e, $path];
@@ -443,7 +446,7 @@ if (!in_array($ext, ['png','jpg','jpeg','webp','gif'], true)) $ext = 'png';
 $name = 'reference-'. substr($key, 0, 12). '.'. $ext;
 $ok = false; $ng = 0; $ngDir = 0;
 for ($i = 1; $i <= 9; $i++) {
-$wsDir = "/home/muse/codex-coproc/worker$i/workspace";
+$wsDir = MAGI_WORKERS_DIR. "/worker$i/workspace";
 if (is_link($wsDir) || !is_dir($wsDir)) { $ngDir++; continue; } /* orchRefDistributeDirSafe: a symlinked workspace dir must not redirect reference copies outside */
 $dst = $wsDir. "/". $name;
 if (is_link($dst)) @unlink($dst); // never copy through a planted symlink
@@ -461,7 +464,7 @@ return $ok ? '/workspace/'. $name : null;
 function distribute_named(string $srcPath, string $name): ?string {
 $ok = false; $ng = 0; $ngDir = 0;
 for ($i = 1; $i <= 9; $i++) {
-$wsDir = "/home/muse/codex-coproc/worker$i/workspace";
+$wsDir = MAGI_WORKERS_DIR. "/worker$i/workspace";
 if (is_link($wsDir) || !is_dir($wsDir)) { $ngDir++; continue; } /* orchRefDistributeDirSafe: a symlinked workspace dir must not redirect reference copies outside */
 $dst = $wsDir. "/". $name;
 if (is_link($dst)) @unlink($dst); // never copy through a planted symlink
@@ -479,7 +482,7 @@ if ($id === '') return '';
 $src = null; $kind = '';
 $hash = preg_replace('/[^a-f0-9]/', '', strtolower(sstr(/* orchStringStrict */ $ch['reference_asset'] ?? ''))) ?? ''; /* orchPregNullStrict */
 if (strlen($hash) === 64) {
-$assetsBase = realpath($DATA_DIR. '/assets');
+$assetsBase = realpath(MAGI_ASSETS_DIR);
 foreach (['png','jpg','jpeg','webp','gif'] as $ext) {
 $f = $DATA_DIR. '/assets/'. $hash. '.'. $ext; $real = realpath($f);
 if ($assetsBase !== false && $real !== false && is_file($real) && dirname($real) === $assetsBase) { $src = $real; $kind = '参考画像アセット'; break; } }
@@ -487,7 +490,7 @@ if ($assetsBase !== false && $real !== false && is_file($real) && dirname($real)
 if ($src === null) {
 $face = basename(sstr(/* orchStringStrict */ $ch['face'] ?? ''));
 if (preg_match('/^[A-Za-z0-9_-]+\.png$/', $face)) {
-$p = '/home/muse/WWW/magi/current/faces/'. $face;
+$p = MAGI_WWW_DIR. '/faces/'. $face;
 if (is_file($p)) { $src = $p; $kind = '顔画像'; }
 }
 }
@@ -613,12 +616,12 @@ if (!$images) return null;
 // Register collected cut images as assets (hash keystore).
 $byName = []; $hashes = [];
 foreach ($images as $img) {
-$src = $DATA_DIR. '/images/'. basename(sstr(/* orchStringStrict */ $img['id'] ?? ''));
+$src = MAGI_IMAGES_DIR. '/'. basename(sstr(/* orchStringStrict */ $img['id'] ?? ''));
 if (is_link($src) || !is_file($src)) continue; /* orchAssetLinkSafe */
 $hash = hash_file('sha256', $src);
 if ($hash === false) continue;
 $ext = strtolower(pathinfo($src, PATHINFO_EXTENSION));
-if (is_link($DATA_DIR. '/assets') || (!is_dir($DATA_DIR. '/assets') && !@mkdir($DATA_DIR. '/assets', 0770, true) && !is_dir($DATA_DIR. '/assets'))) continue; /* orchCollectDirSafe */
+if (is_link(MAGI_ASSETS_DIR) || (!is_dir(MAGI_ASSETS_DIR) && !@mkdir(MAGI_ASSETS_DIR, 0770, true) && !is_dir(MAGI_ASSETS_DIR))) continue; /* orchCollectDirSafe */
 $dst = $DATA_DIR. '/assets/'. $hash. '.'. $ext;
 if (is_link($dst)) @unlink($dst); /* orchAssetLinkSafe: never copy through a planted symlink */
 /* orchCopyVerify: an existing partial asset file must be replaced, not kept forever */
@@ -667,7 +670,7 @@ $pid = max(0, inum_strict($chat['project_id'] ?? 0, 0)); /* orchPidStrict: movie
 // Save as the project's movie_edit so the editor shows the AI edit.
 // The temp entry (pid=0) is shared by every account: only the
 // operator's own chats may write it.
-$opCfg = orch_json_file('/home/muse/codex-coproc/webui-config.json', 65536); /* orchBoundedJson */
+$opCfg = orch_json_file(MAGI_CONFIG_FILE, 65536); /* orchBoundedJson */
 $sharedEntryWritable = $pid > 0
   || sstr($chat['username'] ?? '') === (is_array($opCfg) ? sstr($opCfg['username'] ?? 'magi') : 'magi');
 $settingsPath = $DATA_DIR. '/settings.json';
@@ -690,14 +693,14 @@ if (!@rename($tmp, $settingsPath)) { logmsg('movie auto settings save rename fai
 if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
 // Render the final movie with Remotion.
 $jobId = date('YmdHis'). '-'. bin2hex(random_bytes(6));
-$jobDir = $DATA_DIR. '/movie-renders/'. $jobId;
+$jobDir = MAGI_MOVIE_OUTPUT_DIR. '/'. $jobId;
 /* orchJobDirSafe: a planted symlink or failed mkdir must not redirect render output */
-if (is_link($DATA_DIR. '/movie-renders')) { logmsg('movie auto render dir is a symlink'); return null; }
-if (!is_dir($DATA_DIR. '/movie-renders') && !@mkdir($DATA_DIR. '/movie-renders', 0770, true) && !is_dir($DATA_DIR. '/movie-renders')) {
+if (is_link(MAGI_MOVIE_OUTPUT_DIR)) { logmsg('movie auto render dir is a symlink'); return null; }
+if (!is_dir(MAGI_MOVIE_OUTPUT_DIR) && !@mkdir(MAGI_MOVIE_OUTPUT_DIR, 0770, true) && !is_dir(MAGI_MOVIE_OUTPUT_DIR)) {
   logmsg('movie auto render dir create failed'); return null; }
 if (is_link($jobDir) || !@mkdir($jobDir, 0770, true)) { logmsg('movie auto job dir create failed'); return null; }
 $owner = sstr($chat['username'] ?? '');
-if ($owner === '') { $cfg = orch_json_file('/home/muse/codex-coproc/webui-config.json', 65536); /* orchBoundedJson */ $owner = is_array($cfg) ? sstr($cfg['username'] ?? 'magi') : 'magi'; }
+if ($owner === '') { $cfg = orch_json_file(MAGI_CONFIG_FILE, 65536); /* orchBoundedJson */ $owner = is_array($cfg) ? sstr($cfg['username'] ?? 'magi') : 'magi'; }
 $metaJson = json_encode(['username' => $owner, 'project_id' => $pid,
   'kind' => 'chat-ai', 'created_at' => date('c')], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 $editJson = json_encode($movieEdit, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -707,9 +710,9 @@ if ($metaJson === false || $editJson === false
   || @file_put_contents($jobDir. '/movie_edit.json', $editJson) !== strlen($editJson)) {
   logmsg('movie auto job write failed'); return null; }
 movie_status_write($jobDir, ['state' => 'bundling', 'progress' => 0, 'error' => '', 'cuts' => count($movieEdit['cuts'])]);
-movie_render_prepare($jobDir, $movieEdit, boolval_strict($cs['movie_subtitles'] ?? true, true), $DATA_DIR. '/assets', sstr($cs['movie_subtitle_font'] ?? '')); /* orchSubtitleBoolStrict: string 'false' must not enable subtitles */
+movie_render_prepare($jobDir, $movieEdit, boolval_strict($cs['movie_subtitles'] ?? true, true), MAGI_ASSETS_DIR, sstr($cs['movie_subtitle_font'] ?? '')); /* orchSubtitleBoolStrict: string 'false' must not enable subtitles */
 if (is_link($jobDir. '/render.log')) @unlink($jobDir. '/render.log'); /*movieJobLinkSafe*/
-$cmd = 'HOME='. escapeshellarg($jobDir). ' /usr/bin/node /home/muse/codex-coproc/remotion/render.mjs '
+$cmd = 'HOME='. escapeshellarg($jobDir). ' /usr/bin/node '. MAGI_REMOTION_DIR. '/render.mjs '
   . escapeshellarg($jobDir). ' >> '. escapeshellarg($jobDir. '/render.log'). ' 2>&1';
 exec($cmd, $out, $code);
 if ($code !== 0 || !is_file($jobDir. '/output.mp4')) {
