@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/Common.php';
+require_once __DIR__ . '/ClientDiag.php';
 
 class Daemon extends Common
 {
@@ -57,6 +58,9 @@ class Daemon extends Common
     public $selectFailSeen;
     public $workerStateSig;
     public $workers;
+    public $diagStore;
+    public $diagConn;
+    public $diagRate;
 
     public function __construct()
     {
@@ -108,6 +112,9 @@ class Daemon extends Common
         } elseif (is_array($prevState) && array_key_exists('last_reported_percent', $prevState) && $prevState['last_reported_percent'] !== null) {
             $this->logger->debug('rate limit state restore skipped: last_reported_percent unusable (' . __LINE__ . ')'); /* daemonPrevStateDecodeLog: a present-but-unusable last_reported_percent silently reset the reported baseline */
         }
+        $this->diagStore = null;
+        $this->diagConn = [];
+        $this->diagRate = null;
         $this->workers = [];
         foreach ([1, 2, 3, 4, 5, 6, 7, 8, 9] as $i) {
             $this->workers['worker' . $i] = [
@@ -1328,7 +1335,7 @@ class Daemon extends Common
             return;
         }
         stream_set_blocking($sock, false);
-        $this->clients[(int) $sock] = ['sock' => $sock, 'buf' => '', 'frag' => '', 'handshaken' => false, 'readonly' => false, 'path' => ''];
+        $this->clients[(int) $sock] = ['sock' => $sock, 'buf' => '', 'frag' => '', 'handshaken' => false, 'readonly' => false, 'path' => '', 'origin' => ''];
     }
 
     public function readClient($cid)
@@ -1432,6 +1439,9 @@ class Daemon extends Common
                     $c['readonly'] = true;
                 }
             }
+            if (preg_match('/^Origin:[ \t]*(.*)$/mi', $hchkHead, $diagOm)) {
+                $c['origin'] = trim($diagOm[1]);
+            } /* clientDiagOrigin: the browser origin is captured for per-event diag authorization; the value is never logged */
             $accept = base64_encode(sha1(trim($m[1]) . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
             $resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " . $accept . "\r\n\r\n";
             $sent = 0;
@@ -1518,6 +1528,18 @@ class Daemon extends Common
 
     public function handleClientMessage($cid, $text)
     {
+        /* clientDiagRoute: client_diag* events are handled before the readonly
+           drop; they carry their own per-event authorization inside
+           handleClientDiag and never reach the handlers below. The pre-decode
+           runs only when the raw text mentions client_diag, so all existing
+           message flows keep their exact current path. */
+        if (strpos($text, '"client_diag') !== false) {
+            $preMsg = $this->JSON_DECODE($text);
+            if (is_array($preMsg) && in_array($preMsg['type'] ?? '', ['client_diag', 'client_diag_mode', 'client_diag_list', 'client_diag_clear'], true)) {
+                $this->handleClientDiag($cid, $preMsg, strlen($text));
+                return;
+            }
+        }
         if (!empty($this->clients[$cid]['readonly'])) {
             $this->logger->debug('readonly client message dropped len=' . strlen($text) . ' (' . __LINE__ . ')'); /* daemonClientReadonlyDropLog: a message from a readonly (notify) client was discarded with no trace */
             return;
@@ -1596,6 +1618,126 @@ class Daemon extends Common
         $clientType = $msg['type'] ?? null;
         if ($clientType !== 'enqueue' && $clientType !== self::event_webui_reload && $clientType !== 'cancel') {
             $this->logger->debug('client message unknown type dropped type=' . (is_string($clientType) ? substr($clientType, 0, 64) : gettype($clientType)) . ' (' . __LINE__ . ')'); /* daemonClientUnknownTypeLog: a client message whose type matched no handler was discarded with no trace */
+        }
+    }
+
+    private function diagInit()
+    {
+        if ($this->diagStore === null) {
+            $this->diagStore = new ClientDiagStore();
+        }
+        if ($this->diagRate === null) {
+            $this->diagRate = new ClientDiagRate();
+        }
+        if (!is_array($this->diagConn)) {
+            $this->diagConn = [];
+        }
+    }
+
+    private function diagSweep()
+    {
+        $this->diagStore->purge(time(), array_keys($this->clients));
+    }
+
+    private function diagReply($cid, $payload)
+    {
+        $enc = $this->JSON_ENCODE($payload);
+        if (!is_string($enc)) {
+            $this->logger->debug('client_diag response encode failed event=' . (is_string($payload['event'] ?? null) ? $payload['event'] : '?') . ' (' . __LINE__ . ')'); /* clientDiagEncodeLog: a failed ack encode must not surface the payload; event name only */
+            return;
+        }
+        if (isset($this->clients[$cid]['sock'])) {
+            $this->wsSend($this->clients[$cid]['sock'], $enc, false);
+        }
+    }
+
+    /* clientDiagHandler: receiver for client_diag / client_diag_mode /
+       client_diag_list / client_diag_clear. Authorization is per event: the
+       connection must carry the WebUI origin (the /ws handshake is bound to
+       the authenticated session by the nginx auth gate), diag events proper
+       additionally require an explicit manual send or a live investigation
+       window (10 minutes, server-side expiry), the schema allowlist, and
+       dual (per-connection + global) rate limits. Records live in daemon
+       memory only and are never redistributed or logged. Failures here must
+       never propagate into the main loop. */
+    public function handleClientDiag($cid, $msg, $rawLen)
+    {
+        try {
+            $this->diagInit();
+            $type = $msg['type'] ?? '';
+            $now = time();
+            if ($type === 'client_diag') {
+                $this->diagStore->counters['received']++;
+            }
+            $originOk = (($this->clients[$cid]['origin'] ?? '') === 'https://magi.mysacca.ai');
+            if (!$originOk) {
+                if ($type === 'client_diag') {
+                    $this->diagStore->counters['rejected_origin']++;
+                }
+                return;
+            }
+            $this->diagSweep();
+            if ($type === 'client_diag_mode') {
+                $action = $msg['action'] ?? null;
+                if (count($msg) !== 2 || !in_array($action, ['start', 'stop'], true)) {
+                    $this->diagStore->counters['rejected_schema']++;
+                    return;
+                }
+                if ($action === 'start') {
+                    $this->diagConn[$cid]['mode_until'] = $now + 600;
+                    $this->diagReply($cid, ['event' => 'client_diag.mode', 'active' => true, 'expires_in' => 600]);
+                } else {
+                    unset($this->diagConn[$cid]['mode_until']);
+                    $this->diagReply($cid, ['event' => 'client_diag.mode', 'active' => false, 'expires_in' => 0]);
+                }
+                return;
+            }
+            if ($type === 'client_diag_list') {
+                if (count($msg) !== 1) {
+                    $this->diagStore->counters['rejected_schema']++;
+                    return;
+                }
+                $snap = $this->diagStore->snapshot();
+                $this->diagReply($cid, ['event' => 'client_diag.stored', 'count' => $snap['count'], 'bytes' => $snap['bytes'], 'counters' => $snap['counters'], 'items' => $snap['items']]);
+                return;
+            }
+            if ($type === 'client_diag_clear') {
+                if (count($msg) !== 1) {
+                    $this->diagStore->counters['rejected_schema']++;
+                    return;
+                }
+                $this->diagStore->clearAll();
+                $this->diagReply($cid, ['event' => 'client_diag.cleared', 'remaining' => 0]);
+                return;
+            }
+            $seq = (isset($msg['seq']) && is_int($msg['seq'])) ? $msg['seq'] : null;
+            $manual = ($msg['manual'] ?? null) === true;
+            $modeUntil = $this->diagConn[$cid]['mode_until'] ?? 0;
+            if (!$manual && $now > $modeUntil) {
+                $this->diagStore->counters['rejected_mode']++;
+                $this->diagReply($cid, ['event' => 'client_diag.ack', 'stored' => false, 'why' => 'mode', 'seq' => $seq]);
+                return;
+            }
+            $v = ClientDiagSchema::validate($msg, $rawLen);
+            if (!$v['ok']) {
+                $this->diagStore->counters['rejected_' . $v['why']]++;
+                $this->diagReply($cid, ['event' => 'client_diag.ack', 'stored' => false, 'why' => $v['why'], 'seq' => $seq]);
+                return;
+            }
+            if (!$this->diagRate->allow('c' . $cid, $now) || !$this->diagRate->allow('global', $now, 60, 600, 0)) {
+                $this->diagStore->counters['rejected_rate']++;
+                $this->diagReply($cid, ['event' => 'client_diag.ack', 'stored' => false, 'why' => 'rate', 'seq' => $seq]);
+                return;
+            }
+            $res = $this->diagStore->add($v['record'], $cid, $now);
+            $this->diagReply($cid, ['event' => 'client_diag.ack', 'stored' => true, 'why' => $res === 'aggregated' ? 'aggregated' : 'ok', 'seq' => $seq]);
+        } catch (Throwable $e) {
+            try {
+                $this->diagInit();
+                $this->diagStore->counters['internal']++;
+            } catch (Throwable $ignored) {
+            }
+            $this->logger->debug('client_diag handler internal error (' . __LINE__ . ')'); /* clientDiagInternalLog: content-free trace only; the failing payload is never logged */
         }
     }
 
