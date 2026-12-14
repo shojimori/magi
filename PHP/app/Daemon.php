@@ -1719,6 +1719,11 @@ class Daemon extends Common
                 $peer = stream_socket_get_name($c['sock'], true);
                 $peer = $peer === false ? 'unknown' : $peer;
                 $expectedSecret = $this->loadClientSecret();
+                $secretHeaderCount = preg_match_all('/^X-Magi-Client-Secret:/mi', $hchkHead, $hchkSd);
+                if ($secretHeaderCount > 1 && !isset($this->clientHandshakeSeen['client_secret_dup'])) {
+                    $this->clientHandshakeSeen['client_secret_dup'] = true;
+                    $this->logger->debug('client handshake notice: duplicate client secret headers count=' . $secretHeaderCount . '; the first value was used (' . __LINE__ . ')'); /* daemonClientSecretDupLog: duplicate client-secret headers silently resolved to the first value, unlike the duplicate Sec-WebSocket-Key and Host headers which are traced; only the count is recorded, never a value. The notice is deliberately kept out of the violation list: a duplicate header alone does not reject the handshake, exactly as before */
+                }
                 if ($expectedSecret === null) {
                     $hchkFire('client_secret', 'client handshake rejected: client secret unavailable (' . __LINE__ . ')');
                     $this->logger->debug('client secret rejected reason=unavailable peer=' . $peer . ' path=' . $hchkVal($hchkPath) . ' (' . __LINE__ . ')');
