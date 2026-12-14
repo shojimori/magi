@@ -3774,6 +3774,72 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 #sched_msg{min-height:1.4em;font-size:13px}
 @media (max-width:700px){#scheduler{left:8px;right:8px;top:auto;bottom:8px;transform:none;width:auto;max-height:92dvh}.schedform{grid-template-columns:1fr}}
 @media (max-width:700px){#consumption{left:8px;right:8px;top:auto;bottom:8px;transform:none;width:auto;max-height:92dvh}.conschart{height:260px}}
+
+/* waitFx: random chat waiting effects (Mori 2026-12-15) */
+.waitfx{width:auto;min-width:88px;height:58px;margin:2px 0 14px;padding:0 8px;border:1px solid #b5b5b5;border-radius:12px;background:linear-gradient(180deg,#e4e4e4,#d8d8d8);color:#a16207;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(2,6,23,.14)}
+.wfx-stage{position:relative;min-width:80px;height:50px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.wfx-stage-txt{width:auto;padding:0 4px}
+.wfx-svg{display:block;flex:none}
+.wfx-g{transform-box:fill-box;transform-origin:center}
+.wfx-gv{transform-box:view-box}
+@keyframes wfx-sway{from{transform:rotate(-3.6deg)}to{transform:rotate(3.6deg)}}
+@keyframes wfx-dip{0%,100%{transform:scaleY(1)}30%{transform:scaleY(.52)}58%{transform:scaleY(1.06)}74%{transform:scaleY(.97)}}
+@keyframes wfx-foot{0%,18%{opacity:0}26%,44%{opacity:.85}54%,100%{opacity:0}}
+@keyframes wfx-spin{to{transform:rotate(360deg)}}
+@keyframes wfx-spinrev{to{transform:rotate(-360deg)}}
+@keyframes wfx-ringspin{0%{transform:rotate(0deg) scale(.88)}50%{transform:rotate(180deg) scale(1.09)}100%{transform:rotate(360deg) scale(.88)}}
+@keyframes wfx-twinkle{0%,100%{opacity:.25}50%{opacity:1}}
+@keyframes wfx-dots{0%,60%,100%{transform:scale(.62);opacity:.5}30%{transform:scale(1.3);opacity:1}}
+@keyframes wfx-gather{0%{transform:translate(var(--dx),var(--dy)) scale(1);opacity:.95}42%,58%{transform:translate(0,0) scale(.55);opacity:1}100%{transform:translate(var(--dx),var(--dy)) scale(1);opacity:.95}}
+@keyframes wfx-ripple{0%{transform:scale(.22);opacity:.85}100%{transform:scale(1.5);opacity:0}}
+@keyframes wfx-rise{0%{transform:translateY(8px);opacity:0}25%{opacity:.9}100%{transform:translateY(-30px);opacity:0}}
+@keyframes wfx-flip{0%,40%{transform:rotate(0deg)}52%,90%{transform:rotate(180deg)}100%{transform:rotate(360deg)}}
+@keyframes wfx-grid{0%,55%,100%{opacity:.16}12%,32%{opacity:1}}
+@keyframes wfx-eq{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
+@keyframes wfx-morph{0%,26%{opacity:1;transform:scale(1)}36%,88%{opacity:0;transform:scale(.6)}96%,100%{opacity:1;transform:scale(1)}}
+@keyframes wfx-dice{0%{transform:rotate(0deg) translateY(0)}30%{transform:rotate(140deg) translateY(-4px)}60%{transform:rotate(250deg) translateY(0)}100%{transform:rotate(360deg) translateY(0)}}
+@keyframes wfx-blink{0%,88%,100%{transform:scaleY(1)}92%,96%{transform:scaleY(.08)}}
+@keyframes wfx-tilt{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(4deg)}}
+@keyframes wfx-wag{0%,100%{transform:rotate(-13deg)}50%{transform:rotate(15deg)}}
+@keyframes wfx-yawn{0%,58%,86%,100%{transform:scaleY(.25)}68%,78%{transform:scaleY(1)}}
+@keyframes wfx-steam{0%{transform:translateY(3px);opacity:0}35%{opacity:.85}100%{transform:translateY(-7px);opacity:0}}
+@keyframes wfx-phrasein{0%{opacity:0;transform:translateY(5px)}14%,88%{opacity:1;transform:translateY(0)}100%{opacity:.92}}
+@keyframes wfx-fall{0%{transform:translate(0,-8px) rotate(0deg);opacity:0}12%{opacity:.95}50%{transform:translate(5px,14px) rotate(150deg)}100%{transform:translate(-3px,34px) rotate(310deg);opacity:0}}
+@keyframes wfx-rain{0%{transform:translateY(-10px);opacity:0}18%{opacity:.75}100%{transform:translateY(36px);opacity:0}}
+@keyframes wfx-calm{0%,100%{opacity:.45}50%{opacity:1}}
+.wfx-sway{animation:wfx-sway 2.8s ease-in-out infinite alternate}
+.wfx-sway2{animation:wfx-sway 3.5s ease-in-out infinite alternate-reverse}
+.wfx-dipanim{animation:wfx-dip 2.6s ease-in-out infinite}
+.wfx-foot1{animation:wfx-foot 2.6s ease-in-out infinite}
+.wfx-foot2{animation:wfx-foot 2.6s ease-in-out .9s infinite}
+.wfx-tw{animation:wfx-twinkle 1.8s ease-in-out infinite}
+.wfx-dot{width:10px;height:10px;border-radius:50%;background:currentColor;margin:0 4px;animation:wfx-dots 1.15s ease-in-out infinite}
+.wfx-ring{width:30px;height:30px;border-radius:50%;border:4px solid rgba(161,98,7,.25);border-top-color:currentColor;animation:wfx-ringspin 1.5s linear infinite}
+.wfx-ringA{position:absolute;left:calc(50% - 19px);top:calc(50% - 19px);width:34px;height:34px;border-radius:50%;border:3px solid rgba(161,98,7,.25);border-top-color:currentColor;animation:wfx-spin 1.7s linear infinite}
+.wfx-ringB{position:absolute;left:calc(50% - 12px);top:calc(50% - 12px);width:20px;height:20px;border-radius:50%;border:3px solid rgba(37,99,235,.25);border-bottom-color:var(--accent,#2563eb);animation:wfx-spinrev 2.3s linear infinite}
+.wfx-p{position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:currentColor;animation:wfx-gather 2.8s ease-in-out infinite}
+.wfx-rip{position:absolute;left:calc(50% - 18px);top:calc(50% - 18px);width:32px;height:32px;border-radius:50%;border:2px solid currentColor;animation:wfx-ripple 2.4s ease-out infinite}
+.wfx-bub{position:absolute;bottom:2px;border:1.6px solid currentColor;border-radius:50%;opacity:0;animation:wfx-rise 2.7s ease-in infinite}
+.wfx-flipwrap{animation:wfx-flip 3.2s ease-in-out infinite}
+.wfx-grid{display:grid;grid-template-columns:repeat(3,11px);gap:4px}
+.wfx-grid i{width:11px;height:11px;background:currentColor;opacity:.16;animation:wfx-grid 1.8s ease-in-out infinite}
+.wfx-eqbar{width:6px;height:30px;margin:0 2.5px;background:currentColor;border-radius:3px;animation:wfx-eq 1.1s ease-in-out infinite}
+.wfx-morph{position:absolute;left:calc(50% - 13px);top:calc(50% - 13px);width:26px;height:26px;background:currentColor;opacity:0}
+.wfx-morph.m-circle{border-radius:50%;animation:wfx-morph 3.6s ease-in-out infinite}
+.wfx-morph.m-tri{clip-path:polygon(50% 0,100% 100%,0 100%);animation:wfx-morph 3.6s ease-in-out -1.2s infinite}
+.wfx-morph.m-sq{animation:wfx-morph 3.6s ease-in-out -2.4s infinite}
+.wfx-dice{position:relative;width:30px;height:30px;border:2.4px solid currentColor;border-radius:7px;animation:wfx-dice 1.9s ease-in-out infinite}
+.wfx-dice i{position:absolute;width:5.5px;height:5.5px;border-radius:50%;background:currentColor}
+.wfx-blinkanim{animation:wfx-blink 3.8s ease-in-out infinite}
+.wfx-yawnanim{animation:wfx-yawn 5.2s ease-in-out infinite}
+.wfx-steam{animation:wfx-steam 2.2s ease-in-out infinite}
+.wfx-phrase{font-size:13px;font-weight:600;color:#7c5a06;white-space:nowrap;animation:wfx-phrasein 3.4s ease-in-out infinite}
+.wfx-fall{position:absolute;top:-6px;width:9px;height:9px;opacity:0;animation:wfx-fall 3.1s linear infinite}
+.wfx-petal{background:#e5989b;border-radius:70% 4px 70% 4px}
+.wfx-leaf{background:#d97706;border-radius:4px 70% 4px 70%}
+.wfx-snow{background:#fff;border:1px solid rgba(100,116,139,.4);border-radius:50%;width:7px;height:7px}
+.wfx-rainel{position:absolute;top:-8px;width:2px;height:11px;border-radius:2px;background:var(--accent2,#38bdf8);opacity:0;animation:wfx-rain .95s linear infinite}
+@media (prefers-reduced-motion: reduce){.waitfx *{animation:none!important}.waitfx{animation:wfx-calm 2.8s ease-in-out infinite}}
 </style><script>try{var _u=<?= json_encode(sstr($_SESSION['user']??''),JSON_INVALID_UTF8_SUBSTITUTE) ?>;/*inlineJsEncodeSafe*/var _p='magi.u.'+encodeURIComponent(_u||'anon')+'.';var _g=function(k){var v=localStorage.getItem(_p+k);if(v===null&&_u){var l=localStorage.getItem(k);if(l!==null){localStorage.setItem(_p+k,l);localStorage.removeItem(k);v=l;}}return v;};var _m=_g('magiMode')==='open'?'open':'local';var _bs=_g(_m==='open'?'magiBrightnessOpen':'magiBrightnessLocal');var _b=(typeof _bs==='string'&&/^-?[0-9]{1,9}$/.test(_bs.trim()))?parseInt(_bs.trim(),10):NaN;/*jsStrictIntParse*/if(_b>=50&&_b<=150)document.documentElement.style.setProperty('--magi-brightness',_b/100);var _ff={sans:'"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic UI","Yu Gothic",Meiryo,sans-serif',yugothic:'"Yu Gothic UI","Yu Gothic","Hiragino Kaku Gothic ProN",Meiryo,sans-serif',hiragino:'"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic",Meiryo,sans-serif',meiryo:'Meiryo,"Yu Gothic UI","Hiragino Kaku Gothic ProN",sans-serif',mincho:'"Yu Mincho","Hiragino Mincho ProN","MS PMincho",serif',mono:'ui-monospace,Menlo,Consolas,"Courier New",monospace',notosansjp:'"Noto Sans JP","Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif',notoserifjp:'"Noto Serif JP","Yu Mincho","Hiragino Mincho ProN",serif',notosansmono:'"Noto Sans Mono","Noto Sans JP",ui-monospace,Menlo,Consolas,monospace',notosans:'"Noto Sans","Noto Sans JP","Hiragino Kaku Gothic ProN",sans-serif',notoserif:'"Noto Serif","Noto Serif JP","Yu Mincho",serif',notosansmonocjkjp:'"Noto Sans Mono CJK JP","Noto Sans Mono",ui-monospace,Menlo,Consolas,monospace',zenmarugothic:'"Zen Maru Gothic","Noto Sans JP",sans-serif',mplusrounded:'"M PLUS Rounded 1c","Noto Sans JP",sans-serif',kosugimaru:'"Kosugi Maru","Noto Sans JP",sans-serif',hachimarupop:'"Hachi Maru Pop","Noto Sans JP",sans-serif',mochiypopone:'"Mochiy Pop One","Noto Sans JP",sans-serif',kiwimaru:'"Kiwi Maru","Noto Sans JP",serif',yuseimagic:'"Yusei Magic","Noto Sans JP",sans-serif',kaiseidecol:'"Kaisei Decol","Noto Sans JP",serif',mplus1p:'"M PLUS 1p","Noto Sans JP",sans-serif',bizudpgothic:'"BIZ UDPGothic","Noto Sans JP",sans-serif',delagothicone:'"Dela Gothic One","Noto Sans JP",sans-serif',darumadrop:'"Darumadrop One","Noto Sans JP",sans-serif',dotgothic16:'"DotGothic16","Noto Sans JP",sans-serif',kleeone:'"Klee One","Noto Sans JP",sans-serif',yomogi:'"Yomogi","Noto Sans JP",sans-serif',zenkurenaido:'"Zen Kurenaido","Noto Sans JP",sans-serif',yujisyuku:'"Yuji Syuku","Noto Sans JP",serif',yujiboku:'"Yuji Boku","Noto Sans JP",serif',yujimai:'"Yuji Mai","Noto Sans JP",serif',newtegomin:'"New Tegomin","Noto Sans JP",serif',reggaeone:'"Reggae One","Noto Sans JP",sans-serif',rampartone:'"Rampart One","Noto Sans JP",sans-serif',shipporiminchob1:'"Shippori Mincho B1","Noto Sans JP",serif',zenoldmincho:'"Zen Old Mincho","Noto Sans JP",serif'};var _f=_g('magiFontFamily');if(Object.prototype.hasOwnProperty.call(_ff,_f)){document.documentElement.style.setProperty('--magi-font-family',_ff[_f]);if(_f.indexOf('noto')===0||['zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'].indexOf(_f)>=0){var _nl=document.createElement('link');_nl.rel='stylesheet';_nl.href=_f.indexOf('noto')===0?'fonts/noto.css':'fonts/extra/'+_f+'.css';_nl.id=_f.indexOf('noto')===0?'magi-noto-css':'magi-font-'+_f;_nl.onerror=function(){window.__magiFontCssError='font css load failed: '+_f;}; /* jsFontCssReason */document.head.appendChild(_nl);}}var _fss=_g('magiFontSize');var _fs=(typeof _fss==='string'&&/^-?[0-9]{1,9}$/.test(_fss.trim()))?parseInt(_fss.trim(),10):NaN;/*jsStrictIntParse*/if(_fs>=12&&_fs<=24)document.documentElement.style.setProperty('--magi-font-scale',_fs/16);var _pw=null;try{_pw=JSON.parse(_g('magi.ui.panelWidths.v1')||'null');}catch(_pe){if(!_pe||_pe.name!=='SyntaxError')throw _pe;try{localStorage.removeItem(_p+'magi.ui.panelWidths.v1');}catch(_){} try{localStorage.removeItem('magi.ui.panelWidths.v1');}catch(_){} window.__magiHeadInitError='key=magi.ui.panelWidths.v1: '+(typeof _pe.message==='string'?_pe.message.slice(0,120):'parse error');} /* jsHeadStorageHeal: corrupt panelWidths JSON must name its key and be dropped so it cannot re-fail on every load */if(_pw&&typeof _pw==='object'){if(innerWidth>700&&Number.isInteger(_pw.left)&&_pw.left>=140&&_pw.left<=520)document.documentElement.style.setProperty('--sidebar-w',_pw.left+'px');if(innerWidth>900&&Number.isInteger(_pw.right)&&_pw.right>=200&&_pw.right<=680)document.documentElement.style.setProperty('--console-w',_pw.right+'px');}}catch(e){window.__magiHeadInitError=(e&&typeof e.name==='string'?e.name:'Error')+': '+(e&&typeof e.message==='string'?e.message.slice(0,200):'理由不明');} /* jsHeadInitReason */</script></head><body>
 <aside id="sidebar" style="display:none"><div id="leftresize" class="panelresize" role="separator" aria-orientation="vertical" aria-label="左メニューの幅" title="ドラッグで左メニューの幅変更（ダブルクリックで初期幅）" tabindex="0" aria-valuemin="140" aria-valuemax="520"></div><div class="menu"><div id="projectbox"><div class="projhead"><span>プロジェクト</span><button type="button" id="projectadd" aria-label="プロジェクト追加" title="プロジェクト追加" onclick="addProject()">＋</button></div><div id="projectlist"></div></div></div>
 <div id="userbox"><div id="usermenu" style="display:none"><button onclick="logout()">ログアウト</button></div>
@@ -3786,7 +3852,7 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <button onclick="login()">ログイン</button></div>
 <div id="app" style="display:none">
 <div class="maincol">
-<div class="card chathistory"><div id="chatlog"></div></div>
+<div class="card chathistory"><div id="chatlog"></div><div id="waitfx" class="waitfx" style="display:none" aria-hidden="true"></div></div>
 <div class="card chatcompose"><div id="chatresize" role="separator" aria-orientation="horizontal" aria-label="入力欄の高さ" title="ドラッグで入力欄の高さ変更" tabindex="0"></div><div id="plusmenu" style="display:none"><button type="button" onclick="pickFile('file')">📄 ファイルをアップロード</button><button type="button" onclick="pickFile('image')">🖼 画像をアップロード</button></div><div id="attachments"></div><div id="voicestatus" role="status" aria-live="polite"></div><input type="file" id="fileinput" style="display:none" multiple><input type="file" id="imageinput" accept="image/*" style="display:none" multiple><div class="chatinput"><button class="iconbtn" type="button" aria-label="追加" title="追加" onclick="togglePlusMenu(event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button><textarea id="chatmsg" rows="1" onkeydown="chatKeydown(event)" oninput="autoChatHeight()"></textarea><select id="translang" style="display:none" aria-label="翻訳の出力言語" title="翻訳の出力言語" onchange="transLangChange()"><option value="auto">自動</option><option value="ja">日本語</option><option value="ko">韓国語</option><option value="en">英語</option></select><button class="iconbtn" id="micbtn" type="button" aria-label="音声入力" title="音声入力" aria-pressed="false" onclick="toggleVoice()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg></button><button id="sendbtn" type="button" onclick="sendChatClick()" aria-label="送信" title="送信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div></div>
 </div>
 <aside id="console"><div id="rightresize" class="panelresize" role="separator" aria-orientation="vertical" aria-label="右コンソールの幅" title="ドラッグで右コンソールの幅変更（ダブルクリックで初期幅）" tabindex="0" aria-valuemin="200" aria-valuemax="680"></div><div id="status"></div><div id="mentions"></div><div id="diagbar"><button type="button" id="diagbtn" onclick="openDiag()">診断</button><span id="diagmode" style="display:none">調査中 <span id="diagmodeleft"></span><button type="button" onclick="stopDiagInvestigation()">停止</button></span></div><div id="consolelog"></div></aside>
@@ -6160,6 +6226,52 @@ async function sendChat(){if(chatSending){clog('chat send busy blocked'+errReaso
   const sb=document.getElementById('sendbtn');if(sb){sb.style.background='#dc2626';setTimeout(()=>{sb.style.background='';},1200);}
   const vs=document.getElementById('voicestatus');if(vs){vs.textContent='送信できませんでした（'+m+'）'; /* jsChatSendReason */setTimeout(()=>{if(vs.textContent.indexOf('送信できませんでした')===0)vs.textContent='';},4000);}}
  finally{chatSending=false;}}
+
+/* waitFxModule:start — random chat waiting effects (Mori 2026-12-15) */
+const WFX_PHRASES=['穂を揃えています','麦踏み中です','麦が風に揺れています','実りを待っています','畑を見回っています','穂先を整えています','土を踏み固めています','新芽を育てています','収穫の段取り中です','麦わらを編んでいます','風の向きを見ています','実りの香りを確かめています'];
+const WFX_NAMES=['wheat','fumie','moonorbit','dots','ring','dualring','particles','ripple','bubbles','hourglass','grid','equalizer','morph','dice','robot','cat','coffee','phrase','daynight','season'];
+let wfxCurrent='',wfxLast='',wfxLastPhrase='',wfxTimer=null;
+function waitFxPick(){if(WFX_NAMES.length<2)return WFX_NAMES[0]||'';let n='',guard=0;do{n=WFX_NAMES[Math.floor(Math.random()*WFX_NAMES.length)];guard++;}while(guard<40&&(n===wfxCurrent||n===wfxLast));return n;}
+function wfxPhrasePick(){let p='',guard=0;do{p=WFX_PHRASES[Math.floor(Math.random()*WFX_PHRASES.length)];guard++;}while(guard<40&&p===wfxLastPhrase);wfxLastPhrase=p;return p;}
+function wfxWheatPaths(){return '<path d="M37 51 V26" stroke="currentColor" stroke-width="2.4" fill="none"/><path d="M38 27 C33.5 23.5 33.5 17.5 38 12.5 C42.5 17.5 42.5 23.5 38 27Z"/><path d="M37.4 31 C31.8 29.4 28.8 24.4 28.6 18.6 C34.4 19.6 37.6 24 37.4 31Z"/><path d="M38.6 31 C44.2 29.4 47.2 24.4 47.4 18.6 C41.6 19.6 38.4 24 38.6 31Z"/><path d="M37.4 38 C32.4 36.6 29.8 32.2 29.6 27 C34.8 27.8 37.6 31.8 37.4 38Z"/><path d="M38.6 38 C43.6 36.6 46.2 32.2 46.4 27 C41.2 27.8 38.4 31.8 38.6 38Z"/>';}
+function waitFxHtml(name){
+ const S=(inner,txt)=>'<div class="wfx-stage'+(txt?' wfx-stage-txt':'')+'">'+inner+'</div>';
+ switch(name){
+ case 'wheat':return S('<svg class="wfx-svg" width="76" height="50" viewBox="0 0 76 52" fill="currentColor" aria-hidden="true"><g class="wfx-gv wfx-sway" style="transform-origin:38px 51px">'+wfxWheatPaths()+'</g><g class="wfx-gv wfx-sway2" style="transform-origin:57px 51px" opacity=".55"><path d="M57 51 V34" stroke="currentColor" stroke-width="2" fill="none"/><path d="M57 35 C53.8 32.2 53.8 27.4 57 23.6 C60.2 27.4 60.2 32.2 57 35Z"/><path d="M56.5 39 C52.2 37.8 50 34 49.8 29.8 C54.2 30.6 56.6 34 56.5 39Z"/><path d="M57.5 39 C61.8 37.8 64 34 64.2 29.8 C59.8 30.6 57.4 34 57.5 39Z"/></g><path d="M6 51 H70" stroke="currentColor" stroke-width="2" opacity=".5"/></svg>');
+ case 'fumie':return S('<svg class="wfx-svg" width="76" height="50" viewBox="0 0 76 52" fill="currentColor" aria-hidden="true"><ellipse class="wfx-foot1" cx="22" cy="13" rx="4.6" ry="7.5" transform="rotate(-18 22 13)" opacity="0"/><ellipse class="wfx-foot2" cx="54" cy="9" rx="4.6" ry="7.5" transform="rotate(14 54 9)" opacity="0"/><g class="wfx-gv wfx-dipanim" style="transform-origin:38px 51px">'+wfxWheatPaths()+'</g><path d="M6 51 H70" stroke="currentColor" stroke-width="2" opacity=".5"/></svg>');
+ case 'moonorbit':return S('<svg class="wfx-svg" width="76" height="50" viewBox="0 0 76 52" fill="currentColor" aria-hidden="true"><path d="M34 10 a16.5 16.5 0 1 0 10 29.6 A13 13 0 1 1 34 10Z"/><g class="wfx-gv" style="transform-origin:38px 26px;animation:wfx-spin 6.5s linear infinite"><circle cx="38" cy="26" r="22" fill="none" stroke="currentColor" opacity=".28"/><path d="M38 1.6 L39.7 5.6 L44 5.8 L40.6 8.5 L41.8 12.6 L38 10.2 L34.2 12.6 L35.4 8.5 L32 5.8 L36.3 5.6Z"/></g><circle class="wfx-tw" cx="61" cy="13" r="1.7"/><circle class="wfx-tw" style="animation-delay:.7s" cx="13" cy="39" r="1.4"/></svg>');
+ case 'dots':return S('<span class="wfx-dot"></span><span class="wfx-dot" style="animation-delay:.16s"></span><span class="wfx-dot" style="animation-delay:.32s"></span>');
+ case 'ring':return S('<div class="wfx-ring"></div>');
+ case 'dualring':return S('<div class="wfx-ringA"></div><div class="wfx-ringB"></div>');
+ case 'particles':{const pts=[[-24,-12],[24,-12],[-27,8],[27,8],[0,-17],[0,17]];return S(pts.map((p,i)=>'<span class="wfx-p" style="--dx:'+p[0]+'px;--dy:'+p[1]+'px;animation-delay:'+(i*0.09)+'s"></span>').join(''));}
+ case 'ripple':return S('<span class="wfx-rip"></span><span class="wfx-rip" style="animation-delay:.8s"></span><span class="wfx-rip" style="animation-delay:1.6s"></span>');
+ case 'bubbles':{const bs=[[14,7,0],[32,5,.8],[52,9,1.5],[70,6,.4],[84,4,2.0]];return S(bs.map(b=>'<span class="wfx-bub" style="left:'+b[0]+'%;width:'+b[1]+'px;height:'+b[1]+'px;animation-delay:'+b[2]+'s"></span>').join(''));}
+ case 'hourglass':return S('<div class="wfx-flipwrap"><svg class="wfx-svg" width="34" height="44" viewBox="0 0 34 44" aria-hidden="true"><path d="M6 3 H28 M6 41 H28" stroke="currentColor" stroke-width="2.6"/><path d="M9 5 C9 15 15 17 17 20 C19 17 25 15 25 5 Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 39 C9 29 15 27 17 24 C19 27 25 29 25 39 Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12.5 8.5 C13.4 13 15.4 15 17 16.8 C18.6 15 20.6 13 21.5 8.5 Z" fill="currentColor" opacity=".75"/><path d="M13.5 35.5 L20.5 35.5 L17 28.5 Z" fill="currentColor" opacity=".75"/></svg></div>');
+ case 'grid':{let cells='';for(let i=0;i<9;i++)cells+='<i style="animation-delay:'+(i*0.13)+'s"></i>';return S('<div class="wfx-grid">'+cells+'</div>');}
+ case 'equalizer':{const ds=[[.9,0],[1.2,.15],[1.0,.3],[1.3,.1],[1.1,.25]];return S(ds.map(d=>'<span class="wfx-eqbar" style="animation-duration:'+d[0]+'s;animation-delay:'+d[1]+'s"></span>').join(''));}
+ case 'morph':return S('<span class="wfx-morph m-circle"></span><span class="wfx-morph m-tri"></span><span class="wfx-morph m-sq"></span>');
+ case 'dice':return S('<div class="wfx-dice"><i style="left:5px;top:5px"></i><i style="right:5px;top:5px"></i><i style="left:50%;top:50%;margin:-2.75px 0 0 -2.75px"></i><i style="left:5px;bottom:5px"></i><i style="right:5px;bottom:5px"></i></div>');
+ case 'robot':return S('<svg class="wfx-svg" width="56" height="50" viewBox="0 0 76 52" fill="currentColor" aria-hidden="true"><g class="wfx-gv" style="transform-origin:38px 30px;animation:wfx-tilt 3.4s ease-in-out infinite"><path d="M38 12 V6.5" stroke="currentColor" stroke-width="2.2"/><circle cx="38" cy="4.6" r="2.6"/><rect x="20" y="13" width="36" height="27" rx="8" fill="none" stroke="currentColor" stroke-width="2.4"/><g class="wfx-g wfx-blinkanim"><circle cx="30.5" cy="25" r="3"/><circle cx="45.5" cy="25" r="3"/></g><path d="M31 33.5 H45" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/><path d="M20 24 h-4.5 M56 24 h4.5" stroke="currentColor" stroke-width="2.4"/></g><path d="M28 47.5 H48" stroke="currentColor" stroke-width="2" opacity=".5"/></svg>');
+ case 'cat':return S('<svg class="wfx-svg" width="66" height="50" viewBox="0 0 76 52" aria-hidden="true"><g class="wfx-gv" style="transform-origin:63px 42px;animation:wfx-wag 1.7s ease-in-out infinite"><path d="M63 42 C72 40 74 30 69 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></g><path d="M22 19 L24 6 L33 13 Z" fill="currentColor"/><path d="M46 19 L44 6 L35 13 Z" fill="currentColor"/><circle cx="34" cy="29" r="16" fill="currentColor"/><path d="M24.5 27 q3.4 -3 6.8 0 M36.7 27 q3.4 -3 6.8 0" stroke="#e4e4e4" stroke-width="1.9" fill="none" stroke-linecap="round"/><ellipse class="wfx-g wfx-yawnanim" cx="34" cy="36.5" rx="3.4" ry="3" fill="#e4e4e4"/><path d="M14 31 h7 M15 36 l6.5 -1.6 M54 31 h-7 M53 36 l-6.5 -1.6" stroke="#e4e4e4" stroke-width="1.3" opacity=".85"/></svg>');
+ case 'coffee':return S('<svg class="wfx-svg" width="60" height="50" viewBox="0 0 76 52" aria-hidden="true"><g stroke="currentColor" fill="none" stroke-width="2.2" stroke-linecap="round"><path class="wfx-steam" d="M30 20 C27 15 33 12 30 6"/><path class="wfx-steam" style="animation-delay:.55s" d="M39 20 C36 15 42 12 39 6"/><path class="wfx-steam" style="animation-delay:1.1s" d="M48 20 C45 15 51 12 48 6"/></g><path d="M24 24 H54 L51 42 a3 3 0 0 1 -3 2.6 H30 a3 3 0 0 1 -3 -2.6 Z" fill="currentColor"/><path d="M54 27 C61.5 27 61.5 36.5 53.5 36.8" fill="none" stroke="currentColor" stroke-width="3"/><path d="M20 48.5 H58" stroke="currentColor" stroke-width="2.4"/></svg>');
+ case 'phrase':return S('<span class="wfx-phrase">'+wfxPhrasePick()+'</span>',true);
+ case 'daynight':{const hr=new Date().getHours();
+   if(hr>=5&&hr<17){let rays='';for(let k=0;k<8;k++){const a=Math.PI/4*k,x1=38+13*Math.cos(a),y1=26+13*Math.sin(a),x2=38+18.5*Math.cos(a),y2=26+18.5*Math.sin(a);rays+='<path d="M'+x1.toFixed(1)+' '+y1.toFixed(1)+' L'+x2.toFixed(1)+' '+y2.toFixed(1)+'"/>';}
+    return S('<svg class="wfx-svg" width="76" height="50" viewBox="0 0 76 52" fill="currentColor" aria-hidden="true"><g class="wfx-gv" style="transform-origin:38px 26px;animation:wfx-spin 16s linear infinite"><g stroke="currentColor" stroke-width="2.4" stroke-linecap="round">'+rays+'</g><circle cx="38" cy="26" r="9"/></g></svg>');}
+   return S('<svg class="wfx-svg" width="76" height="50" viewBox="0 0 76 52" fill="currentColor" aria-hidden="true"><path d="M36 8 a18 18 0 1 0 11 32.6 A14.5 14.5 0 1 1 36 8Z"/><circle class="wfx-tw" cx="58" cy="11" r="1.8"/><circle class="wfx-tw" style="animation-delay:.6s" cx="64" cy="26" r="1.3"/><circle class="wfx-tw" style="animation-delay:1.1s" cx="52" cy="38" r="1.5"/></svg>');}
+ case 'season':{const mo=new Date().getMonth()+1;const lefts=[8,24,42,60,78,90];let cls='wfx-fall wfx-petal',dur='3.1s';
+   if(mo>=6&&mo<=8){return S(lefts.map((L,i)=>'<span class="wfx-rainel" style="left:'+L+'%;animation-delay:'+(i*0.16)+'s"></span>').join(''));}
+   if(mo>=9&&mo<=11)cls='wfx-fall wfx-leaf';else if(mo===12||mo<=2){cls='wfx-fall wfx-snow';dur='4.6s';}
+   return S(lefts.map((L,i)=>'<span class="'+cls+'" style="left:'+L+'%;animation-delay:'+(i*0.52)+'s;animation-duration:'+dur+'"></span>').join(''));}
+ }
+ return S('<span class="wfx-dot"></span><span class="wfx-dot" style="animation-delay:.16s"></span><span class="wfx-dot" style="animation-delay:.32s"></span>');
+}
+function wfxShow(){const el=document.getElementById('waitfx');if(!el)return;const n=waitFxPick();wfxLast=wfxCurrent;wfxCurrent=n;el.innerHTML=waitFxHtml(n);if(el.style.display==='none'){el.style.display='flex';const h=document.querySelector('.chathistory');if(h)h.scrollTop=h.scrollHeight;}try{clog('waitfx '+n);}catch(_){} /* jsWaitFxTrace */}
+function wfxRotate(){if(wfxCurrent)wfxShow();}
+function waitFxSync(waiting){const el=document.getElementById('waitfx');if(!el)return;
+ if(waiting){if(el.style.display==='none'||!wfxCurrent)wfxShow();if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);}
+ else{if(el.style.display!=='none'){el.style.display='none';el.innerHTML='';}if(wfxCurrent){wfxLast=wfxCurrent;wfxCurrent='';}if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}}
+/* waitFxModule:end */
 async function loadChat(){const seq=++chatLoadSeq;let j;
  try{j=await api('chat'+(currentProjectId===undefined?'':'&pid='+(currentProjectId??0)));}catch(e){clog('chat load load-error'+errReason(e));return;} /* jsLoadFailReason */
  if(seq!==chatLoadSeq)return;
@@ -6183,7 +6295,7 @@ async function loadChat(){const seq=++chatLoadSeq;let j;
    +(((typeof c.error_text==='string'&&c.error_text)||c.status==='error')?'<p class="err">'+esc(typeof c.error_text==='string'&&c.error_text?c.error_text:'エラーが発生しました'+errReason({error:'理由不明（error_textなし）',error_code:'unknown'})) /* jsChatErrorFallbackReason */+'</p>':'');
   return '<div class="chatitem" id="chatitem-'+c.id+'"><div class="msg msg-human"><p>'+esc(typeof c.message==='string'?c.message:'')+'</p></div>'
    +(aiHtml?'<div class="msg msg-ai">'+aiHtml+'</div>':'')+'</div>';}).join('');
- const h=document.querySelector('.chathistory');if(h){if(nearBottom)h.scrollTop=h.scrollHeight;h.dataset.loaded='1';}loadProjects();}
+ const h=document.querySelector('.chathistory');if(h){if(nearBottom)h.scrollTop=h.scrollHeight;h.dataset.loaded='1';}waitFxSync(chatRows.some(c=>['pending','discussing','integrating'].includes(c.status)));loadProjects();}
 (async()=>{try{const j=await api('me');csrf=typeof j.csrf==='string'?j.csrf:''; /* jsCsrfUserTypeSafe */showApp(typeof j.username==='string'?j.username:''); /* jsCsrfUserTypeSafe */}
 catch(e){clog('session check check-error'+errReason(e));document.getElementById('login').style.display='block'; /* jsSilentInitReason */
  }})();
