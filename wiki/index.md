@@ -37,6 +37,7 @@ MAGIの自己改良ロジックは運用の中で常に意識に置いてフィ�
 - [magi-auth-security.md](magi-auth-security.md) 認証の安全性
 - [magi-repo-migration-plan.md](magi-repo-migration-plan.md) — MAGI全ソースの専用リポジトリ引っ越し計画（保全・バックアップ目的、配置3分離、ブランチ運用、2026-12-14 MAGI議論）
 - [magi-qwen4-closed-worker.md](magi-qwen4-closed-worker.md) — Qwen4クローズドモードワーカーの未決事項（調整役は案C、閉域の強化定義、翻訳が初期主力用途、二軸ルーティング、2026-12-14 MAGI議論）
+- [magi-qwen4-translation-eval.md](magi-qwen4-translation-eval.md) — Qwen4翻訳評価の設計（韓→日、実在題材でCodexと比較、実務可用性が主軸、閉域内で採点完結、2026-12-14 MAGI議論）
 - [kol-mcp.md](kol-mcp.md) — MCP＋SPAハイブリッド前提チェック（条件付き妥当、共通業務API、段階公開）
 - [KOL審査基準・足切り・戦力外通告](kol-screening.md)
 - [MAGI成果物の受け取り方法](magi-artifact-delivery.md) — /output→PC0007検証・一次保管→MRD自動転送。GCSは現段階不採用（2026-12-13、3対0）
@@ -55,6 +56,7 @@ MAGIの自己改良ロジックは運用の中で常に意識に置いてフィ�
 - [magi-harness-comparison.md](magi-harness-comparison.md) — 他ハーネス比較、取り込むべき要素P0/P1/不採用（2026-12-13、3視点2ラウンド）
 - magi-vibe-coding.md
 - [MAGI Slackボット化](magi-slack-bot.md) — Phase1まで条件付き承認（2-1）、DM/コマンド/代理投稿は否認
+- [ローカル翻訳のSlack翻訳ボット利用](magi-slack-translation-bot.md) — 条件付き承認（2-1）。承認範囲は個人利用の初期段階まで。投稿者模倣型の双方向ミラーは反対（3-0）、将来形は翻訳専用独立アプリ
 - magi-slack-bot-public.md: Slackボット化・社員公開前提の討論結論（2026-12-14）
 - [magi-macro-template.md](magi-macro-template.md) — マクロテンプレート（完成コンテンツをテンプレート化して量産）要件・見積もり・提案、連動修正を包含し旗艦変更（2026-12-14、3-0条件付き）
 - [magi-cm-template-design.md](magi-cm-template-design.md) — CMテンプレ化機能の設計（商標差し替えSUN→Moonと品質維持、修正案3-0で採択、2026-12-14）
@@ -67,3 +69,4 @@ MAGIの自己改良ロジックは運用の中で常に意識に置いてフィ�
 - [magi-wag-adoption.md](magi-wag-adoption.md) — MAGIへのWAG（Workload Authorization Grant）導入審議。現時点の導入は不採用（3-0）、外部MCP接点の第一評価候補として保持、内部認可の実効性確認（90日）と短命化判断（180日）を先行（2026-12-14）
 - [magi-calendar-usage.md](magi-calendar-usage.md) — Googleカレンダー「MAGI」（連携テスト用）の用途審議。検証専用環境として段階制L0〜L5を採用、現在はL0で空を維持、本番完全分離・例外なし、書き込みは権限分離必須（2026-12-14、決議13項目すべて採択）
 - [magi-muse-resilience.md](magi-muse-resilience.md) — Muse自身の死活監視と障害時のバックアップ統制（2026-12-14障害を受けた審議）。監視拠点はPC0007・判定は検知/原因推定/復旧判断の3層分離・「死活不明」を正式状態化（議題A）。統制はMori最終決定・Muse平時設計・PC0007障害時執行、業務は緑/黄A/黄B/赤の4区分、停止は自動・再開は承認制（議題B）。黄A自動継続と自動解除は未決（検証期限付き暫定採用）
+- [magi-integration-rules.md](magi-integration-rules.md) — 外部アプリ連携ルール（URL規則・クライアント分離・権限語彙・すり替えプロクシ・台帳・SNS publish区分・棚卸し）と改名推奨（クギ/シギ、略号ではMUGI/MOGI）。未決着4点あり（2026-12-14 MAGI審議）
