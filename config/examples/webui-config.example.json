@@ -1,0 +1,5 @@
+{
+  "username": "<login user name>",
+  "password_hash": "<password hash — set via set-webui-password.php; never commit a real value>",
+  "session_secret": "<random secret string — generate per environment; never commit a real value>"
+}
