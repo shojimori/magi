@@ -171,7 +171,8 @@ function asset_library_full(string $hash): bool {
     $st=$db->prepare("SELECT 1 FROM assets WHERE hash=?"); $st->execute([$hash]);
     if($st->fetchColumn()) return false; $st->closeCursor();
     $acSt=$db->prepare("SELECT COUNT(*) FROM assets"); $acSt->execute(); $ac=inum($acSt->fetchColumn()) /* countFetchStrict */; $acSt->closeCursor(); /* assetCountCursorFix: the library cap check must release its cursor explicitly, not rely on the anonymous query() statement being destroyed */
-    return $ac>=2000;
+    $alfFull=$ac>=2000; if($alfFull) error_log('magi asset library full count='.$ac); /* assetLibraryFullTraceLog */
+    return $alfFull;
   }catch(Throwable $e){ error_log('magi asset library count error class='.get_class($e)); return false; } } /* phpSilentCatchLog */
 function project_membership(PDO $db,int $id,?string $user=null): ?array {
   $user=$user??session_user(); if($user==='') return null;
@@ -570,6 +571,12 @@ function settings_store_write(array $store): bool { global $WEBUI_DATA;
   if(json_file_corrupt($WEBUI_DATA.'/settings.json')){ error_log('magi settings write error stage=corrupt'); return false; } /* phpSettingsWriteStage: generic save-failure responses must have a named stage server-side */
   $json=json_encode($store,JSON_INVALID_UTF8_SUBSTITUTE); if($json===false){ error_log('magi settings write error stage=encode'); return false; } /* phpSettingsWriteStage */
   $swok=atomic_write_file($WEBUI_DATA.'/settings.json',$json); if(!$swok) error_log('magi settings write error stage=write'); /* phpSettingsWriteStage */ return $swok; }
+function settings_save_trace(string $api,int $pid,array $beforeEntry,array $afterEntry,array $beforeCommon,array $afterCommon): void { /* settingsSaveChangeTraceLog: a bulk save that silently drops a newer value for a key it never meant to touch (stale tab/session, whole-store rewrite) must at least leave which keys actually changed */
+  $chg=[]; foreach($afterEntry as $k=>$v){ if(!array_key_exists($k,$beforeEntry)||json_encode($beforeEntry[$k])!==json_encode($v)) $chg[]='project:'.$k; }
+  foreach($beforeEntry as $k=>$v){ if(!array_key_exists($k,$afterEntry)) $chg[]='project:-'.$k; }
+  foreach($afterCommon as $k=>$v){ if(!array_key_exists($k,$beforeCommon)||json_encode($beforeCommon[$k])!==json_encode($v)) $chg[]='common:'.$k; }
+  foreach($beforeCommon as $k=>$v){ if(!array_key_exists($k,$afterCommon)) $chg[]='common:-'.$k; }
+  error_log('magi settings save trace api='.$api.' user='.session_user().' project='.$pid.' changed='.($chg?implode(',',$chg):'(none)')); }
 function refs_lock() { global $WEBUI_DATA; $h=lock_open($WEBUI_DATA.'/image-refs.lock'); /* lockFileLinkSafe */
   // refsLockRequired: unlocked continuation races asset caps / refs entries
   if(!$h||!flock($h,LOCK_EX)) json_out(['error'=>'参照情報のロックを取得できませんでした','error_code'=>'lock_acquire'],500) /* phpLockWriteCode */; return $h; }
@@ -881,6 +888,7 @@ if($api!==null){
       json_out(['ok'=>true,'csrf'=>csrf(),'username'=>$_SESSION['user']]);
     }
     login_throttle($loginUser,true);
+    if(!$okUser && $loginUser!==''){ try{ $luSt=wdb()->prepare("SELECT COUNT(*) FROM project_members WHERE username=?"); $luSt->execute([$loginUser]); $luMember=inum($luSt->fetchColumn()) /* countFetchStrict */; $luSt->closeCursor(); if($luMember>0) error_log('magi login invited account attempt user='.$loginUser); /* loginInvitedAttemptLog */ }catch(Throwable $luE){ error_log('magi login invited check error class='.get_class($luE)); } }
     usleep(500000); json_out(['error'=>'ユーザー名またはパスワードが違います','error_code'=>'login_failed'],401) /* phpLoginWikiCode */;
   }
   if(!authed()) json_out(['error'=>'ログイン状態を確認できません。再度ログインしてください','error_code'=>'unauthorized','configured'=>is_string(cfg()['password_hash']??null)&&cfg()['password_hash']!==''],401); // meUsernameStrict /* phpUnauthorizedCode */
@@ -2100,6 +2108,7 @@ if($api!==null){
         if(shared_settings_forbidden($pid)) json_out(['error'=>'一時チャットの共有設定は運用者のみ変更できます','error_code'=>'operator_only'],403) /* phpOperatorCode */;
         require_project_access($pid);
         $settingsLock=settings_lock(); $cur=chat_settings($pid); $legacy=pick_project_settings(chat_settings(-1));
+        $beforeEntry=pick_project_settings($cur); $beforeCommon=[]; foreach(common_setting_keys() as $ck) $beforeCommon[$ck]=$cur[$ck]??null; /* settingsSaveChangeTraceLog */
         $commonWritable=is_operator();
         foreach(['chat_viewpoints'=>[1,5],'chat_rounds'=>[1,3],'chat_cap'=>[500,10000]] as $k=>$r){
           $iv=inum($b[$k]??null,PHP_INT_MIN);
@@ -2132,6 +2141,7 @@ if($api!==null){
         foreach($legacy as $k=>$v) $store[$k]=$v;
         $store['project_settings']=$ps; unset($store['settings_project_id']);
         if(!settings_store_write($store)) json_out(['error'=>'プロジェクト設定の保存に失敗しました','error_code'=>'settings_write'],500); /* phpSaveStageCode */
+        $afterCommon=[]; foreach(common_setting_keys() as $ck) $afterCommon[$ck]=$cur[$ck]??null; settings_save_trace('settings',$pid,$beforeEntry,pick_project_settings($cur),$beforeCommon,$afterCommon); /* settingsSaveChangeTraceLog */
         audit('settings','project='.$pid);
         $resp=$cur; unset($resp['project_settings']); json_out(['ok'=>true,'settings'=>$resp,'project_id'=>$pid,'scope'=>settings_scope()]);
       }
@@ -2150,6 +2160,7 @@ if($api!==null){
         require_project_access($pid);
         if(!is_array($b['movie_edit']??null)) json_out(['error'=>'ムービー編集データが不正です','error_code'=>'invalid_value'],400) /* phpInvalidValueCode */;
         $settingsLock=settings_lock(); $cur=chat_settings($pid); $legacy=pick_project_settings(chat_settings(-1));
+        $beforeEntry=pick_project_settings($cur); /* settingsSaveChangeTraceLog */
         $cur['movie_edit']=movie_edit_sanitize($b['movie_edit']);
         $total=0.0; foreach($cur['movie_edit']['cuts'] as $c) $total+=$c['duration'];
         $cur['movie_duration_sec']=max(1,min(3600,inum(round($total)))) /* roundCastStrict */;
@@ -2158,6 +2169,7 @@ if($api!==null){
         foreach($legacy as $k=>$v) $store[$k]=$v;
         $store['project_settings']=$ps; unset($store['settings_project_id']);
         if(!settings_store_write($store)) json_out(['error'=>'ムービー編集設定の保存に失敗しました','error_code'=>'settings_write'],500); /* phpSaveStageCode */
+        settings_save_trace('movie_edit',$pid,$beforeEntry,pick_project_settings($cur),[],[]); /* settingsSaveChangeTraceLog */
         audit('movie_edit','project='.$pid.' cuts='.count($cur['movie_edit']['cuts']));
         json_out(['ok'=>true,'movie_edit'=>$cur['movie_edit'],'movie_duration_sec'=>$cur['movie_duration_sec'],'project_id'=>$pid]);
       }
@@ -2201,7 +2213,7 @@ if($api!==null){
           if($recentJobs>=5&&$totalJobs>=200) break; } }
       if($dh!==false) closedir($dh);
       if($recentJobs>=5) json_out(['error'=>'書き出しが多すぎます。少し待ってください','error_code'=>'render_rate_limit'],429) /* phpRateCode */;
-      if($totalJobs>=200) json_out(['error'=>'書き出し保存上限（200件）です','error_code'=>'cap_reached'],409) /* phpCapCode */;
+      if($totalJobs>=200){ error_log('magi movie render cap reached user='.session_user().' total='.$totalJobs); /* movieRenderCapTraceLog: this cap has no in-product recovery route, so a stuck user must be visible server-side */ json_out(['error'=>'書き出し保存上限（200件）です','error_code'=>'cap_reached'],409) /* phpCapCode */; }
       $jobId=date('YmdHis').'-'.bin2hex(random_bytes(6));
       $jobDir=$MOVIE_RENDER_DIR.'/'.$jobId;
       if(is_link($MOVIE_RENDER_DIR)) json_out(['error'=>'書き出し保存先が不正です','error_code'=>'render_dir_link'],500); /* phpSaveStageCode */ /* movieJobDirLinkSafe: recursive mkdir must not create the job through a planted render-dir symlink */
