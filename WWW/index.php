@@ -1948,6 +1948,35 @@ if($api!==null){
       audit('cancel','task '.$id);
       json_out(['ok'=>true,'cancelled'=>($r['ok']??false)===true]); /* daemonOkStrict: "false" string is not cancelled */
     }
+    if($api==='mention_translate' && $_SERVER['REQUEST_METHOD']==='POST'){ if(!is_operator()) json_out(['error'=>'翻訳は運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */;
+      $b=body(); $text=trim(sstr($b['text']??''));
+      if($text===''||mb_strlen($text)>1000) json_out(['error'=>'翻訳する文が不正です（1〜1000文字）','error_code'=>'validation'],400) /* phpValidationCode */;
+      // mentionTranslateDirection: translation-preset rule — Hangul to Japanese, Japanese to English, anything else to Japanese. The prompt formats are the ones verified end-to-end on the local (closed) route.
+      // mentionTranslateHangulRanges: explicit Hangul ranges instead of \p{Hangul}, which in this PCRE build also matches U+3002 (。) and would misroute Japanese sentences ending in 。
+      if(preg_match('/[\x{AC00}-\x{D7A3}\x{1100}-\x{11FF}\x{3130}-\x{318F}\x{A960}-\x{A97F}\x{D7B0}-\x{D7FB}]/u',$text)) $prompt='次の韓国語を日本語に翻訳してください。訳文だけを出力してください。: '.$text;
+      elseif(preg_match('/[\p{Hiragana}\p{Katakana}\p{Han}]/u',$text)) $prompt='次の日本語を英語に翻訳してください。訳文だけを出力してください。: '.$text;
+      else $prompt='次の英語を日本語に翻訳してください。訳文だけを出力してください。: '.$text;
+      // mentionTranslateClosed: the text travels only as a closed task to the local worker; it is never written to WebUI logs or audit detail, and the translation is returned in this response only (no WebUI-side persistence).
+      $r=daemon_send(['type'=>'enqueue','prompt'=>$prompt,'priority'=>5,'mode'=>'closed']);
+      if(!$r) json_out(['error'=>'デーモンへ接続できませんでした','error_code'=>'daemon_unreachable'],502); /* phpUploadDaemonCode */
+      $tid=max(0,inum($r['id']??0)); /* mentionTranslateIdStrict */
+      if($tid<=0) json_out(['error'=>'タスク投入の応答が不正でした','error_code'=>'daemon_bad_response'],502);
+      audit('mention_translate','task '.$tid); /* mentionTranslateAuditFactOnly: the audit row records the fact and the task id, never the text */
+      $deadline=time()+80; $status=''; $result=''; $finishKind='';
+      while(true){
+        $row=false;
+        try{ $st=qdb()->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind FROM tasks WHERE id=? AND mode='closed'"); $st->execute([$tid]); $row=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); }
+        catch(Throwable $e){ error_log('magi mention translate poll error class='.get_class($e)); } /* mentionTranslatePollLog: error class only, never the text */
+        if(is_array($row)){ $status=sstr($row['status']); $finishKind=sstr($row['finish_kind']);
+          if($status==='done'){ $result=trim(sstr($row['result'])); break; }
+          if($status!=='queued'&&$status!=='running') break; }
+        if(time()>=$deadline) json_out(['error'=>'翻訳が時間内に終わりませんでした','error_code'=>'translate_timeout'],504);
+        usleep(500000);
+      }
+      if($status!=='done') json_out(['error'=>'翻訳に失敗しました'.($finishKind!==''?'（'.$finishKind.'）':''),'error_code'=>'translate_failed'],502);
+      if($result==='') json_out(['error'=>'翻訳結果が空でした','error_code'=>'empty_result'],502);
+      json_out(['ok'=>true,'translation'=>$result]);
+    }
     if($api==='upload' && $_SERVER['REQUEST_METHOD']==='POST'){
       global $UPLOAD_DIR,$UPLOAD_MAX;
       $f=$_FILES['file']??null;
@@ -3516,6 +3545,10 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 #mentions .mmeta{opacity:.7;font-size:11px}
 #mentions a{color:inherit;text-decoration:none}
 #mentions a:hover{text-decoration:underline}
+#mentions .mtransbtn{margin-top:4px;background:none;border:1px solid rgba(148,163,184,.4);color:inherit;border-radius:6px;padding:1px 8px;cursor:pointer;font-size:11px}
+#mentions .mtransbtn:disabled{opacity:.5;cursor:default}
+#mentions .mtrans{margin-top:4px;padding:5px 6px;border-radius:6px;background:rgba(148,163,184,.12);white-space:pre-wrap;word-break:break-word}
+#mentions .mtrans.err{color:#f87171}
 
 /* asset editor (inpainting / image processing) */
 #asseteditorbackdrop{position:fixed;inset:0;background:rgba(2,6,23,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);z-index:50}
@@ -4963,7 +4996,7 @@ async function selectProject(id){if(!Number.isInteger(id)||id<0){clog('project s
  const seq=++projectSelectSeq;
  try{const j=await api('project_select',{method:'POST',body:JSON.stringify({id})});if(seq!==projectSelectSeq)return;currentProjectId=id===0?null:id;renderProjects(j);
   const cur=(Array.isArray(j.projects)?j.projects:[]).find(r=>r&&typeof r==='object'&&r.id===currentProjectId);clog('project '+(cur&&typeof cur.name==='string'&&cur.name?cur.name:'一時チャット')); /* jsProjectSelectRespSafe: non-array projects / null row / object name must not crash or log [object Object] */if(panelMode()==='compact')setPanel('left',false);await loadChat();await loadSettings();}catch(e){clog('project select request-error'+errReason(e));}}
-let mentionsSeq=0;
+let mentionsSeq=0,mentionItems=[];
 
 let schedSeq=0,schedRows=[],schedEditingId=0,schedBusy=false;
 function openScheduler(){document.getElementById('scheduler').style.display='block';document.getElementById('schedulerbackdrop').style.display='block';schedFillProjects();schedWeekHtml();schedActionChange();schedRepeatChange();loadSchedules();}
@@ -5069,11 +5102,21 @@ async function deleteSchedule(id){const r=(Array.isArray(schedRows)?schedRows:[]
  }catch(e){clog('schedule delete request-error'+errReason(e));document.getElementById('sched_msg').textContent='スケジュール削除失敗'+errReason(e);} /* jsSchedFailReason jsSchedErrTypeSafe: errReason is type-safe */
  finally{schedBusy=false;}}
 async function loadMentions(){const el=document.getElementById('mentions');if(!el){clog('mentions load no-elem blocked'+errReason({error:'メンション欄がありません',error_code:'validation'}));return;} /* jsProjectMentionElemReason */const seq=++mentionsSeq;
- try{const j=await api('mentions');if(seq!==mentionsSeq)return;const items=(Array.isArray(j.items)?j.items:[]).filter(it=>it&&typeof it==='object');
+ try{const j=await api('mentions');if(seq!==mentionsSeq)return;const items=(Array.isArray(j.items)?j.items:[]).filter(it=>it&&typeof it==='object');mentionItems=items; /* mentionTranslateItems: the translate buttons index into this snapshot of the rendered items */
   el.innerHTML='<div class="mhead"><span>メンション</span><span class="msync">'+esc(typeof j.synced_at==='string'&&j.synced_at?('同期 '+j.synced_at.slice(5,16)):'未同期'+errReason({error:'同期時刻がありません（synced_at欄なし）',error_code:'not_synced'}))+'</span> /* jsMentionsUnsyncedReason */<button type="button" onclick="loadMentions()" title="再読込">↻</button></div>'
-   +(items.length?items.map(it=>{const inner='<span class="mbadge">'+esc(typeof it.source==='string'?it.source:'')+'</span><span class="mmeta">'+esc(typeof it.kind==='string'?it.kind:'')+' '+esc(typeof it.place==='string'?it.place:'')+(typeof it.from==='string'&&it.from?' · '+esc(it.from):'') /* jsMentionFieldTypeSafe: object fields must not render [object Object] */+(typeof it.time==='string'&&it.time?' · '+esc(it.time.slice(5,16)):'')+'</span><br>'+esc(typeof it.text==='string'?it.text:''); /* jsVoiceListElemSafe: object mention text must not render [object Object] */
-     const _mu=(typeof it.url==='string'&&/^https:\/\/(j2binc\.slack\.com|app\.notion\.com)\//.test(it.url))?it.url:''; /*mentionsUrlAllowlistJs: never trust sync url scheme client-side*/ return '<div class="mitem">'+(_mu?'<a href="'+esc(_mu)+'" target="_blank" rel="noopener noreferrer">'+inner+'</a>':inner)+'</div>';}).join(''):(clog('mentions no-items empty'+errReason({error:'メンションはありません',error_code:'not_found'})),'<div class="mmeta">なし</div>')); /* jsMentionsEmptyReason */
+   +(items.length?items.map((it,idx)=>{const inner='<span class="mbadge">'+esc(typeof it.source==='string'?it.source:'')+'</span><span class="mmeta">'+esc(typeof it.kind==='string'?it.kind:'')+' '+esc(typeof it.place==='string'?it.place:'')+(typeof it.from==='string'&&it.from?' · '+esc(it.from):'') /* jsMentionFieldTypeSafe: object fields must not render [object Object] */+(typeof it.time==='string'&&it.time?' · '+esc(it.time.slice(5,16)):'')+'</span><br>'+esc(typeof it.text==='string'?it.text:''); /* jsVoiceListElemSafe: object mention text must not render [object Object] */
+     const _mu=(typeof it.url==='string'&&/^https:\/\/(j2binc\.slack\.com|app\.notion\.com)\//.test(it.url))?it.url:''; /*mentionsUrlAllowlistJs: never trust sync url scheme client-side*/ const _tb=(it.source==='Slack')?'<button type="button" class="mtransbtn" onclick="translateMention(this,'+idx+')">翻訳</button><div class="mtrans" style="display:none"></div>':''; /* mentionTranslateButton: Slack items only; the button sits outside the item link so a click never navigates */ return '<div class="mitem">'+(_mu?'<a href="'+esc(_mu)+'" target="_blank" rel="noopener noreferrer">'+inner+'</a>':inner)+_tb+'</div>';}).join(''):(clog('mentions no-items empty'+errReason({error:'メンションはありません',error_code:'not_found'})),'<div class="mmeta">なし</div>')); /* jsMentionsEmptyReason */
  }catch(e){clog('mentions load request-error'+errReason(e));if(seq===mentionsSeq)el.innerHTML='<div class="mhead"><span>メンション</span></div><div class="mmeta">取得失敗'+esc(errReason(e))+'</div>';}} /* jsLoadFailReason */
+async function translateMention(btn,idx){const it=mentionItems[idx];if(!it||typeof it.text!=='string'||!it.text)return;const item=btn&&btn.parentElement?btn.parentElement:null;const box=item?item.querySelector('.mtrans'):null;if(!box)return; /* mentionTranslateNoBox: without the result box there is nowhere safe to show the outcome */
+ if(btn.disabled)return;btn.disabled=true;const origLabel=btn.textContent;btn.textContent='翻訳中';box.style.display='block';box.classList.remove('err');box.textContent='';
+ try{const r=await fetchWithTimeout('?api=mention_translate',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({text:it.text})},120000);
+  const j=await r.json().catch(pe=>({__parseError:pe}));
+  if(!r.ok)throw (j&&typeof j.error==='string'&&j.error)?j:{error:'HTTP '+r.status,error_code:'http_'+r.status}; /* jsApiHttpReason */
+  if(j&&j.__parseError)throw{error:'応答JSON解析失敗: '+String(j.__parseError&&j.__parseError.message||j.__parseError).slice(0,120),error_code:'bad_response'}; /* jsApiParseReason */
+  if(!j||typeof j.translation!=='string'||!j.translation)throw{error:'翻訳結果が空でした',error_code:'empty_result'};
+  box.textContent=j.translation; /* mentionTranslateTextOnly: the result is rendered as text, never as HTML, and lives only in this DOM node */
+ }catch(e){box.classList.add('err');box.textContent='翻訳失敗'+errReason(e);clog('mention translate request-error'+errReason(e));} /* jsMentionTranslateFailReason: the failure and its reason stay visible next to the item */
+ finally{btn.disabled=false;btn.textContent=origLabel;}}
 
 let wikiSeq=0,wikiTimer=null,wikiTerms=[],wikiCurrent=null,wikiBusy=false,wikiPropFile=null,wikiModalOpen=false; /*wikiModalClosedGuard*/
 function openWikiSearch(){wikiModalOpen=true;document.getElementById('wikisearch').style.display='block'; /*wikiModalClosedGuard*/document.getElementById('wikibackdrop').style.display='block';loadWikiSearch();const q=document.getElementById('wiki_q');if(q)q.focus();}
