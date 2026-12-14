@@ -1,7 +1,7 @@
 import json, subprocess, datetime, os
 SID="1Iir_Shg3Fcxq_P3GYSH3Oyxw7Acsq1pUejpzuhbsBTM"
 ssh=["ssh","-i","/home/hatch/.ssh/id_ed25519","-o","IdentitiesOnly=yes","-o","BatchMode=yes","-o","StrictHostKeyChecking=accept-new","muse@ssh.j2b-inc.com"]
-cmd="""sudo docker ps -a --filter name=codex-worker --format '{{.Names}}\\t{{.Status}}'; echo ==STATS==; sudo docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}' codex-worker1 codex-worker2 codex-worker3 2>/dev/null; echo ==DAEMON==; systemctl is-active codex-coproc; echo ==TASKS==; cd ~/codex-coproc && php app/enqueue.php --list; echo ==RATELIMIT==; cat ~/codex-coproc/rate-limit-state.json 2>/dev/null; echo; echo ==COUNTS==; sqlite3 ~/codex-coproc/queue.sqlite3 "select status,count(*) from tasks group by status;" 2>/dev/null || python3 -c "import sqlite3;print(sqlite3.connect('/home/muse/codex-coproc/queue.sqlite3').execute('select status,count(*) from tasks group by status').fetchall())" """
+cmd="""sudo docker ps -a --filter name=codex-worker --format '{{.Names}}\\t{{.Status}}'; echo ==STATS==; sudo docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}' codex-worker1 codex-worker2 codex-worker3 2>/dev/null; echo ==DAEMON==; systemctl is-active codex-coproc; echo ==TASKS==; php /usr/local/Auto/magi/PHP/app/enqueue.php --list; echo ==RATELIMIT==; cat /var/magi/state/rate-limit-state.json 2>/dev/null; echo; echo ==COUNTS==; sqlite3 /var/magi/db/queue/queue.sqlite3 "select status,count(*) from tasks group by status;" 2>/dev/null || python3 -c "import sqlite3;print(sqlite3.connect('/var/magi/db/queue/queue.sqlite3').execute('select status,count(*) from tasks group by status').fetchall())" """
 out=subprocess.run(ssh+[cmd],capture_output=True,text=True,timeout=120).stdout
 now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S")
 rows=[]
@@ -35,7 +35,7 @@ else:
 
 # --- タスク記録シート同期（指示・応答・所要時間） ---
 import base64
-q="import sqlite3,json; c=sqlite3.connect('/home/muse/codex-coproc/queue.sqlite3'); c.row_factory=sqlite3.Row; print(json.dumps([dict(r) for r in c.execute('select id,priority,prompt,status,worker,thread_id,result,error,created_at,started_at,finished_at from tasks order by id')],ensure_ascii=False))"
+q="import sqlite3,json; c=sqlite3.connect('/var/magi/db/queue/queue.sqlite3'); c.row_factory=sqlite3.Row; print(json.dumps([dict(r) for r in c.execute('select id,priority,prompt,status,worker,thread_id,result,error,created_at,started_at,finished_at from tasks order by id')],ensure_ascii=False))"
 out2=subprocess.run(ssh+["python3 -c "+json.dumps(q)],capture_output=True,text=True,timeout=120).stdout
 try: taskrows=json.loads(out2)
 except Exception: taskrows=[]
