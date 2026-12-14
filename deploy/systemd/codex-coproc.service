@@ -1,0 +1,14 @@
+[Unit]
+Description=Codex coprocessor orchestration daemon (PHP)
+After=network.target docker.service
+
+[Service]
+Type=simple
+User=muse
+WorkingDirectory=/home/muse/codex-coproc/app
+ExecStart=/usr/bin/php /home/muse/codex-coproc/app/daemon.php
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
