@@ -1,0 +1,8 @@
+[Unit]
+Description=Run MAGI scheduler every minute
+[Timer]
+OnCalendar=minutely
+Persistent=true
+Unit=magi-scheduler.service
+[Install]
+WantedBy=timers.target
