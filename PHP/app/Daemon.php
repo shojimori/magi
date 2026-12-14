@@ -21,7 +21,7 @@ class Daemon extends Common
     public const opt_prompt = 'prompt';
     public const opt_priority = 'priority';
     public const opt_token_path = 'token_path';
-    public const spa_current_link = '/home/muse/WWW/magi/current';
+    public const spa_version_file = MAGI_WWW_DIR . '/VERSION';
     public const __end = null;
 
     public $clients;
@@ -1245,11 +1245,7 @@ class Daemon extends Common
 
     public function readSpaVersion()
     {
-        $target = @readlink(self::spa_current_link);
-        if ($target === false || $target === '') {
-            return null;
-        }
-        return basename($target);
+        return magi_spa_version();
     }
 
     public function checkSpaVersion()
@@ -1262,7 +1258,7 @@ class Daemon extends Common
         if ($version === null) {
             if (!$this->spaVersionUnreadable) {
                 $this->spaVersionUnreadable = true;
-                $this->logger->debug('spa version unreadable; release change detection suspended (' . __LINE__ . ')'); /* daemonSpaVersionReadFailLog: an unreadable current symlink silently suspended release change detection, so automatic reloads stopped with no trace */
+                $this->logger->debug('spa version unreadable; release change detection suspended (' . __LINE__ . ')'); /* daemonSpaVersionReadFailLog: an unreadable VERSION file silently suspended release change detection, so automatic reloads stopped with no trace */
             }
             return;
         }
