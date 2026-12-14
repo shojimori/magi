@@ -152,9 +152,9 @@ def main():
     payload = {"synced_at": datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M:%S"),
                "items": uniq[:40], "errors": errors}
     data = json.dumps(payload, ensure_ascii=False)
-    remote = ("mkdir -p ~/codex-coproc/webui-data && cat > ~/codex-coproc/webui-data/mentions.json.tmp "
-              "&& mv ~/codex-coproc/webui-data/mentions.json.tmp ~/codex-coproc/webui-data/mentions.json "
-              "&& chmod 644 ~/codex-coproc/webui-data/mentions.json")
+    remote = ("mkdir -p /var/magi/state/webui && cat > /var/magi/state/webui/mentions.json.tmp "
+              "&& mv /var/magi/state/webui/mentions.json.tmp /var/magi/state/webui/mentions.json "
+              "&& chmod 644 /var/magi/state/webui/mentions.json")
     r = subprocess.run(SSH + [remote], input=data, capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         print("転送失敗", r.stderr[:300]); return 1

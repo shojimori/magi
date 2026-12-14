@@ -4,6 +4,7 @@
 PC0007 ~/codex-coproc/worker{i}/output/<job>/DONE を検知し、
 SHA-256検証後、共有ドライブMRDへアップロードして台帳に記録する。
 DONE形式: 1行ごとに "<sha256>  <filename>"（sha256sum形式）。
+実績のある変形（ハッシュのみのDONE、空のDONE＋*.sha256サイドカー）にも対応する。
 """
 import hashlib, json, os, subprocess, sys, tempfile, datetime
 
@@ -39,7 +40,7 @@ def record(entry):
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 def main():
-    listing = ssh("for i in 1 2 3; do ls ~/codex-coproc/worker$i/output/*/DONE 2>/dev/null; done; true")
+    listing = ssh("for i in 1 2 3; do ls /var/magi/workers/worker$i/output/*/DONE 2>/dev/null; done; true")
     done_jobs = load_ledger()
     for path in listing.split():
         parts = path.split("/")
@@ -49,14 +50,45 @@ def main():
             continue
         print(f"found {job_id}")
         manifest = ssh(f"cat {path}")
+        entries = []
+        bare_hashes = []
+        for line in manifest.strip().splitlines():
+            if not line.strip():
+                continue
+            toks = line.split(None, 1)
+            if len(toks) == 2:
+                entries.append((toks[0], toks[1].strip().lstrip("*")))
+            elif len(toks[0]) == 64 and all(c in "0123456789abcdefABCDEF" for c in toks[0]):
+                bare_hashes.append(toks[0])
+        if not entries:
+            # DONEの形式が想定と異なるジョブへのフォールバック:
+            # ハッシュのみのDONEは単一成果物に適用し、空のDONEは *.sha256 サイドカーを使う。
+            files = ssh(f"ls /var/magi/workers/{worker}/output/{job}/").split()
+            payload = [f for f in files if f != "DONE" and f != "SHA-256" and not f.endswith(".sha256")]
+            if bare_hashes and len(payload) == 1:
+                entries.append((bare_hashes[0], payload[0]))
+            if not entries:
+                for f in files:
+                    if f.endswith(".sha256") or f == "SHA-256":
+                        side = ssh(f"cat /var/magi/workers/{worker}/output/{job}/{f}").strip().splitlines()
+                        if side:
+                            st = side[0].split(None, 1)
+                            if len(st) == 2:
+                                sf = st[1].strip().lstrip("*")
+                            elif f.endswith(".sha256"):
+                                sf = f[:-7]
+                            elif len(payload) == 1:
+                                sf = payload[0]
+                            else:
+                                continue
+                            entries.append((st[0], sf))
+        if not entries:
+            print(f"  no entries {job_id}")
+            continue
         with tempfile.TemporaryDirectory() as td:
-            for line in manifest.strip().splitlines():
-                if not line.strip():
-                    continue
-                sha, fname = line.split(None, 1)
-                fname = fname.strip().lstrip("*")
+            for sha, fname in entries:
                 local = os.path.join(td, os.path.basename(fname))
-                r = subprocess.run(SCP + [f"muse@ssh.j2b-inc.com:codex-coproc/{worker}/output/{job}/{fname}", local],
+                r = subprocess.run(SCP + [f"muse@ssh.j2b-inc.com:/var/magi/workers/{worker}/output/{job}/{fname}", local],
                                    capture_output=True, text=True, timeout=300)
                 if r.returncode != 0:
                     record({"job": job_id, "file": fname, "state": "transfer_failed", "error": r.stderr[:300]})

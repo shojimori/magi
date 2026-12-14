@@ -29,9 +29,9 @@ def redact(s, limit):
 
 def send(payload):
     data = json.dumps(payload, ensure_ascii=False)
-    remote = ("mkdir -p ~/codex-coproc/webui-data && tmp=$(mktemp ~/codex-coproc/webui-data/.calendar.json.XXXXXX) "
-              "&& cat > \"$tmp\" && mv \"$tmp\" ~/codex-coproc/webui-data/calendar.json "
-              "&& chmod 644 ~/codex-coproc/webui-data/calendar.json")
+    remote = ("mkdir -p /var/magi/state/webui && tmp=$(mktemp /var/magi/state/webui/.calendar.json.XXXXXX) "
+              "&& cat > \"$tmp\" && mv \"$tmp\" /var/magi/state/webui/calendar.json "
+              "&& chmod 644 /var/magi/state/webui/calendar.json")
     r = subprocess.run(SSH + [remote], input=data, capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         print("転送失敗", r.stderr[:300]); return 1
