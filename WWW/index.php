@@ -1911,6 +1911,9 @@ if($api!==null){
         $state=!$up?'down':(isset($busy[$name])?'running':'idle');
         $workers[]=['name'=>$name,'no'=>$i,'port'=>$port,'state'=>$state,'task_id'=>is_operator()?($busy[$name]['id']??null):null,'viewpoint'=>$busy[$name]['viewpoint']??null];
       }
+      $lfp=@fsockopen(MAGI_LOCAL_WORKER_HOST,MAGI_LOCAL_WORKER_PORT,$len2,$les2,0.3);
+      $lup=$lfp!==false; if($lfp) fclose($lfp);
+      $workers[]=['name'=>'local','no'=>null,'kind'=>'local','port'=>MAGI_LOCAL_WORKER_PORT,'state'=>!$lup?'down':(isset($busy['local'])?'running':'idle'),'task_id'=>is_operator()?($busy['local']['id']??null):null,'viewpoint'=>null]; /* statusLocalWorker: the closed local worker is probed the same way as the Codex workers */
       $stset=chat_settings(); json_out(['rate'=>$rate,'counts'=>$counts,'running'=>$running,'workers'=>$workers,'spa_version'=>(magi_spa_version() ?? '') /* statusRunningCastSafe */,'claude'=>$claude,'mode'=>$stset['mode'],'input_send_mode'=>$stset['input_send_mode']]);
     }
     if($api==='tasks'){ if(!is_operator()) json_out(['error'=>'タスク一覧は運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */;
@@ -3087,6 +3090,7 @@ pre{white-space:pre-wrap;word-break:break-word}.warn{color:#fbbf24}.err{color:#f
 #modebtn.on{background:#2563eb;color:#fff;border-color:#2563eb}
 .wdot{width:16px;height:16px;border-radius:2px;display:inline-flex;align-items:center;justify-content:center;font-size:calc(10px * var(--magi-font-scale,1));font-weight:bold;color:#0f172a;background:#64748b}
 .wdot.idle{background:#22c55e}.wdot.running{background:#f97316}.wdot.down{background:#ef4444;color:#fff}
+.wdot.local{box-sizing:border-box;border:2px solid #26374f} /* localWorkerBase: only the base (frame) differs from the Codex dots; the status colors above are shared unchanged */
 .wlegend{font-size:calc(12px * var(--magi-font-scale,1));color:#94a3b8}
 .tgroup{border:1px solid #38bdf8;border-radius:8px;padding:8px 12px;margin:8px 0}.tgroup .glabel{color:#7dd3fc;font-size:calc(12px * var(--magi-font-scale,1));margin-bottom:4px}.tgroup ul{margin:4px 0;padding-left:20px}
 .chatinput{display:flex;align-items:center;gap:4px;background:#e8eaed;border-radius:999px;padding:6px 8px 6px 14px;box-shadow:0 1px 4px rgba(0,0,0,.35)}
@@ -3308,6 +3312,7 @@ header strong{letter-spacing:.04em;font-weight:700}
 .wdot.idle{background:linear-gradient(180deg,#4ade80,#22c55e)}
 .wdot.running{background:linear-gradient(180deg,#fb923c,#f97316);animation:wdotpulse 1.4s ease-in-out infinite}
 .wdot.down{background:linear-gradient(180deg,#f87171,#ef4444)}
+.wdot.local{box-sizing:border-box;border:3px solid #26374f} /* localWorkerBase: base only; idle/running/down gradients stay the shared ones */
 @keyframes wdotpulse{0%,100%{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 0 rgba(249,115,22,.45)}50%{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 5px rgba(249,115,22,0)}}
 #modebtn{box-shadow:var(--shadow-sm);font-weight:600;letter-spacing:.03em}
 #modebtn:hover{border-color:#38bdf8}
@@ -4782,11 +4787,21 @@ function connectWS(){
 }
 function queueLoadStatus(){if(statusLoading){statusAgain=true;return;}
  statusLoading=true;loadStatus().finally(()=>{statusLoading=false;if(statusAgain){statusAgain=false;queueLoadStatus();}});}
+let localWorkerDot=null; /* jsLocalWorkerDot: worker.state broadcasts carry only the Codex workers; the local dot arrives via status and must survive WS re-renders */
 function renderWorkers(workers){
  if(!Array.isArray(workers))workers=[];
- document.getElementById('workers').innerHTML=workers.filter(w=>w&&typeof w==='object').map(w=>{
+ const list=workers.filter(w=>w&&typeof w==='object');
+ const li=list.findIndex(w=>w.kind==='local');
+ if(li>=0){localWorkerDot=list[li];list.splice(li,1);}
+ if(localWorkerDot)list.push(localWorkerDot);
+ document.getElementById('workers').innerHTML=list.map(w=>{
+  const st=['running','down','idle'].includes(w.state)?w.state:'idle'; /* jsWorkerDotTypeSafe */
+  if(w.kind==='local'){
+   const llabel=st==='running'?'ローカル 実行中':(st==='down'?'ローカル エラー'+errReason({error:'ローカルワーカーに接続できません',error_code:'worker_down'}):'ローカル 待機中'); /* jsLocalWorkerDot: hover must say this dot is the local worker; status colors stay shared with the Codex dots, only the base differs */
+   return '<span class="wdot local '+st+'" title="'+esc(llabel)+'">L</span>';
+  }
   const label=w.state==='running'?(typeof w.viewpoint==='string'&&w.viewpoint?w.viewpoint:'実行中'):(w.state==='down'?'エラー'+errReason({error:'理由不明（worker状態のみ）',error_code:'worker_down'}):'待機中') /* jsWorkerDownReason */; /* jsWorkerDotTypeSafe: object viewpoint/state/no must not render [object Object] */
-  return '<span class="wdot '+esc(['running','down','idle'].includes(w.state)?w.state:'idle')+'" title="'+esc(label)+'">'+esc(Number.isInteger(w.no)?w.no:'')+'</span>'; /* jsWorkerDotTypeSafe */}).join('');
+  return '<span class="wdot '+esc(st)+'" title="'+esc(label)+'">'+esc(Number.isInteger(w.no)?w.no:'')+'</span>'; /* jsWorkerDotTypeSafe */}).join('');
 }
 
 function quotaNum(v){return (typeof v==='number'&&Number.isFinite(v))?v
