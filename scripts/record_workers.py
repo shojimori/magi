@@ -35,7 +35,7 @@ else:
 
 # --- タスク記録シート同期（指示・応答・所要時間） ---
 import base64
-q="import sqlite3,json; c=sqlite3.connect('/var/magi/db/queue/queue.sqlite3'); c.row_factory=sqlite3.Row; print(json.dumps([dict(r) for r in c.execute('select id,priority,prompt,status,worker,thread_id,result,error,created_at,started_at,finished_at from tasks order by id')],ensure_ascii=False))"
+q="import sqlite3,json; c=sqlite3.connect('/var/magi/db/queue/queue.sqlite3'); c.row_factory=sqlite3.Row; cols=[r[1] for r in c.execute('pragma table_info(tasks)')]; w=\" where ifnull(mode,'open') <> 'closed'\" if 'mode' in cols else ''; print(json.dumps([dict(r) for r in c.execute('select id,priority,prompt,status,worker,thread_id,result,error,created_at,started_at,finished_at from tasks'+w+' order by id')],ensure_ascii=False))"
 out2=subprocess.run(ssh+["python3 -c "+json.dumps(q)],capture_output=True,text=True,timeout=120).stdout
 try: taskrows=json.loads(out2)
 except Exception: taskrows=[]
