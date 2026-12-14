@@ -78,6 +78,10 @@ class Common
             'last_error' => 'ALTER TABLE tasks ADD COLUMN last_error TEXT',
             'max_attempts' => 'ALTER TABLE tasks ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT ' . self::max_attempts_default,
             'next_retry_at' => 'ALTER TABLE tasks ADD COLUMN next_retry_at TEXT',
+            // Domain mode: 'open' tasks go to the Codex workers; 'closed' tasks
+            // go only to the closed local worker and are excluded from every
+            // outward record sync (Sheets etc.) by this flag.
+            'mode' => 'ALTER TABLE tasks ADD COLUMN mode TEXT NOT NULL DEFAULT \'open\'',
             // Provider/model-agnostic consumption record (Codex, FAL, ...).
             'provider' => 'ALTER TABLE tasks ADD COLUMN provider TEXT',
             'model' => 'ALTER TABLE tasks ADD COLUMN model TEXT',

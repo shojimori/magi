@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     max_attempts INTEGER NOT NULL DEFAULT 3,
     finish_kind TEXT,
     last_error TEXT,
-    next_retry_at TEXT
+    next_retry_at TEXT,
+    mode TEXT NOT NULL DEFAULT 'open'
 );
 CREATE INDEX IF NOT EXISTS tasks_queue_idx ON tasks (status, priority DESC, created_at ASC, id ASC);
 CREATE TABLE IF NOT EXISTS credit_log (
