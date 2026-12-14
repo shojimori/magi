@@ -33,7 +33,7 @@ sched_ensure_table($db);
 // Recover one-shots claimed by a tick that died before executing:
 // claim leaves enabled=1/next_run_at=NULL (see below); a user-disabled
 // one-shot has enabled=0, so this cannot resurrect it.
-try{ $db->exec("UPDATE schedules SET next_run_at=strftime('%s','now') WHERE enabled=1 AND next_run_at IS NULL AND repeat_type='once' AND updated_at<datetime('now','+9 hours','-10 minutes')"); }catch(Throwable $e){}
+try{ $db->exec("UPDATE schedules SET next_run_at=strftime('%s','now') WHERE enabled=1 AND next_run_at IS NULL AND repeat_type='once' AND updated_at<datetime('now','+9 hours','-10 minutes')"); }catch(Throwable $e){ error_log('magi scheduler oneshot recovery failed class='.get_class($e)); } /* schedRecoveryUpdateFailLog */
 
 $now=time(); $due=[];
 if($forceId>0){
@@ -80,7 +80,7 @@ foreach($due as $r){
       $db->prepare("UPDATE schedules SET enabled=CASE WHEN ? IS NULL THEN 0 ELSE enabled END,last_run_at=?,last_status=?,last_chat_id=?,updated_at=datetime('now','+9 hours') WHERE id=?")
         ->execute([$r['_claimed_next']??null,time(),mb_substr($status,0,300),$chatId,(sched_int($r['id'])??0) /* schedulerIdStrict */]);
     try{ $db->prepare("INSERT INTO audit(action,detail,created_at) VALUES('schedule_run',?,datetime('now','+9 hours'))")
-      ->execute([mb_substr('schedule '.(sched_int($r['id'])??0) /* schedulerIdStrict */.' '.sched_sstr($r['action'] ?? '') /* schedulerAuxStrict */.' '.$status,0,500)]); }catch(Throwable $e){}
+      ->execute([mb_substr('schedule '.(sched_int($r['id'])??0) /* schedulerIdStrict */.' '.sched_sstr($r['action'] ?? '') /* schedulerAuxStrict */.' '.$status,0,500)]); }catch(Throwable $e){ error_log('magi scheduler audit insert failed class='.get_class($e)); } /* schedAuditInsertFailLog */
   }
   echo date('Y-m-d H:i:s'),' schedule ',(sched_int($r['id'])??0) /* schedulerIdStrict */,' ',sched_sstr($r['action'] ?? '') /* schedulerAuxStrict */,' ',
     str_replace(["\r","\n"],' ',$status),"\n"; /* schedulerArgStrict log line */
