@@ -1,0 +1,14 @@
+[Unit]
+Description=MAGI local worker tunnel (PC0007 127.0.0.1:11436 to PC0025 Ollama 172.30.0.2:11434)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=muse
+ExecStart=/usr/bin/ssh -N -L 127.0.0.1:11436:172.30.0.2:11434 -i /home/muse/.ssh/magi-local-tunnel -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes muse@192.168.0.124
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

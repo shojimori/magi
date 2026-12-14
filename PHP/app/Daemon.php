@@ -22,6 +22,15 @@ class Daemon extends Common
     public const opt_prompt = 'prompt';
     public const opt_priority = 'priority';
     public const opt_token_path = 'token_path';
+    public const opt_mode = 'mode';
+    /* localWorker: the closed local worker (PC0025 Qwen4) joins through a
+       daemon-side HTTP adapter, not the Codex app-server WebSocket protocol */
+    public const local_worker_name = 'local';
+    public const local_worker_kind = 'local';
+    public const local_provider = 'ollama';
+    public const local_model = 'qwen4:35b-a3b-ud-q4-k-m';
+    public const local_resp_cap = 8388608;
+    public const local_down_retry_sec = 15;
     public const spa_version_file = MAGI_WWW_DIR . '/VERSION';
     public const __end = null;
 
@@ -134,6 +143,26 @@ class Daemon extends Common
                 'pending' => [],
             ];
         }
+        /* localWorkerSlot: 'sock' holds only the in-flight HTTP response
+           socket (null while idle); 'ready' stays true because endpoint
+           reachability is probed with the real connection at claim time */
+        $this->workers[self::local_worker_name] = [
+            self::opt_name => self::local_worker_name,
+            self::opt_port => MAGI_LOCAL_WORKER_PORT,
+            self::opt_token_path => null,
+            'kind' => self::local_worker_kind,
+            'sock' => null,
+            'buf' => '',
+            'frag' => '',
+            'ready' => true,
+            'task_id' => null,
+            'thread_id' => null,
+            'result_parts' => [],
+            'next_retry' => 0,
+            'task_started_epoch' => null,
+            'rpc_id' => 0,
+            'pending' => [],
+        ];
     }
 
     public function run()
@@ -172,7 +201,11 @@ class Daemon extends Common
                     $handled = false;
                     foreach (array_keys($this->workers) as $name) {
                         if ($this->workers[$name]['sock'] === $sock) {
-                            $this->readWorker($name);
+                            if (($this->workers[$name]['kind'] ?? '') === self::local_worker_kind) {
+                                $this->readLocalWorker($name);
+                            } else {
+                                $this->readWorker($name);
+                            }
                             $handled = true;
                             break;
                         }
@@ -188,6 +221,9 @@ class Daemon extends Common
                 }
             }
             foreach (array_keys($this->workers) as $name) {
+                if (($this->workers[$name]['kind'] ?? '') === self::local_worker_kind) {
+                    continue; /* localWorkerNoWs: the local worker has no persistent connection to (re)establish */
+                }
                 if ($this->workers[$name]['sock'] === null && time() >= $this->workers[$name]['next_retry']) {
                     $this->connectWorker($name);
                 }
@@ -399,16 +435,25 @@ class Daemon extends Common
 
     public function assignTasks()
     {
+        /* localWorkerAssignFirst: closed tasks are claimed by the local
+           worker independently of the Codex credit safe stop — the local
+           worker consumes no credits and is the fallback while the cloud
+           side is stopped */
+        $this->assignLocalTask();
         if ($this->safeStop) {
             return;
         }
         foreach (array_keys($this->workers) as $name) {
             $w = &$this->workers[$name];
+            if (($w['kind'] ?? '') === self::local_worker_kind) {
+                continue;
+            }
             if ($w['sock'] === null || !$w['ready'] || $w['task_id'] !== null) {
                 continue;
             }
             $this->db->exec('BEGIN IMMEDIATE');
-            $st = $this->db->prepare("SELECT id FROM tasks WHERE status = 'queued' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1");
+            /* daemonClaimOpenOnly: closed tasks are never claimed by a Codex worker */
+            $st = $this->db->prepare("SELECT id FROM tasks WHERE status = 'queued' AND COALESCE(mode, 'open') != 'closed' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1");
             $st->execute([$this->now()]);
             $row = $st->fetch(PDO::FETCH_ASSOC);
             if ($row === false) {
@@ -444,6 +489,210 @@ class Daemon extends Common
                 'on_result' => 'onThreadStarted',
                 'task_id' => $id,
             ]);
+        }
+    }
+
+    /* localWorkerAdapter: single-shot provider for the closed local worker.
+       A closed task is claimed only after the tunnel endpoint (paths.php
+       MAGI_LOCAL_WORKER_*) accepts a connection, so a down endpoint never
+       consumes a task attempt; the request then runs asynchronously on the
+       same select loop as the Codex WebSocket workers. */
+    public function assignLocalTask()
+    {
+        $name = self::local_worker_name;
+        $w = &$this->workers[$name];
+        if ($w['sock'] !== null || $w['task_id'] !== null || time() < $w['next_retry']) {
+            return;
+        }
+        $peek = $this->db->prepare("SELECT id FROM tasks WHERE status = 'queued' AND mode = 'closed' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1");
+        $peek->execute([$this->now()]);
+        if ($peek->fetch(PDO::FETCH_ASSOC) === false) {
+            return;
+        }
+        $sock = @stream_socket_client('tcp://' . MAGI_LOCAL_WORKER_HOST . ':' . MAGI_LOCAL_WORKER_PORT, $errno, $errstr, 3);
+        if ($sock === false) {
+            $w['next_retry'] = time() + self::local_down_retry_sec;
+            $this->logger->debug($name . ' endpoint unreachable errno=' . $errno . ' (' . __LINE__ . ')'); /* daemonLocalUnreachableLog: a down tunnel/endpoint would otherwise leave closed tasks queued forever with no trace */
+            return;
+        }
+        $this->db->exec('BEGIN IMMEDIATE');
+        $st = $this->db->prepare("SELECT id FROM tasks WHERE status = 'queued' AND mode = 'closed' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1");
+        $st->execute([$this->now()]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        $id = $row === false ? 0 : ((is_int($row['id']) || (is_string($row['id']) && preg_match('/^[0-9]{1,15}$/', trim($row['id'])))) ? (int) $row['id'] : 0);
+        if ($id <= 0) {
+            $this->db->exec('COMMIT');
+            fclose($sock);
+            return;
+        }
+        $up = $this->db->prepare("UPDATE tasks SET status = 'running', worker = ?, started_at = ?, attempts = attempts + 1, next_retry_at = NULL, finished_at = NULL, provider = ?, model = ? WHERE id = ? AND status = 'queued'");
+        $up->execute([$name, $this->now(), self::local_provider, self::local_model, $id]);
+        $this->db->exec('COMMIT');
+        if ($up->rowCount() === 0) {
+            fclose($sock);
+            $this->logger->debug('task=' . $id . ' local claim update matched no row; row left queued (' . __LINE__ . ')'); /* daemonLocalClaimLostLog: same trace as the Codex claim path */
+            return;
+        }
+        $w['task_id'] = $id;
+        $w['task_started_epoch'] = time();
+        $w['result_parts'] = [];
+        $w['buf'] = '';
+        $task = $this->taskRow($id);
+        $this->notify(self::event_started, $task);
+        $body = $this->JSON_ENCODE([
+            'model' => self::local_model,
+            'stream' => false,
+            'keep_alive' => '30m',
+            'messages' => [['role' => 'user', 'content' => $task === false ? '' : $task['prompt']]],
+        ]);
+        if (!is_string($body)) {
+            $this->finishTask(['worker' => $name, 'ok' => false, 'kind' => self::finish_rpc_error, 'error' => 'local worker request encode failed (' . __LINE__ . ')']);
+            fclose($sock);
+            return;
+        }
+        $req = 'POST /api/chat HTTP/1.1' . "\r\n"
+            . 'Host: ' . MAGI_LOCAL_WORKER_HOST . ':' . MAGI_LOCAL_WORKER_PORT . "\r\n"
+            . 'Content-Type: application/json' . "\r\n"
+            . 'Content-Length: ' . strlen($body) . "\r\n"
+            . 'Connection: close' . "\r\n\r\n" . $body;
+        stream_set_timeout($sock, 5);
+        $sent = 0;
+        while ($sent < strlen($req)) {
+            $n = @fwrite($sock, substr($req, $sent));
+            if ($n === false || $n === 0) {
+                break;
+            }
+            $sent += $n;
+        }
+        if ($sent < strlen($req)) {
+            $this->finishTask(['worker' => $name, 'ok' => false, 'kind' => self::finish_rpc_error, 'error' => 'local worker request write incomplete sent=' . $sent . '/' . strlen($req) . ' (' . __LINE__ . ')']);
+            fclose($sock);
+            return;
+        }
+        stream_set_blocking($sock, false);
+        $w['sock'] = $sock;
+    }
+
+    public function readLocalWorker($name)
+    {
+        $w = &$this->workers[$name];
+        if ($w['sock'] === null) {
+            return;
+        }
+        $chunk = @fread($w['sock'], 8192);
+        if ($chunk === false) {
+            $chunk = '';
+        }
+        if ($chunk !== '') {
+            $w['buf'] .= $chunk;
+            if (strlen($w['buf']) > self::local_resp_cap) {
+                fclose($w['sock']);
+                $w['sock'] = null;
+                $w['buf'] = '';
+                $this->finishTask(['worker' => $name, 'ok' => false, 'kind' => self::finish_rpc_error, 'error' => 'local worker response exceeded ' . self::local_resp_cap . ' bytes (' . __LINE__ . ')']);
+            }
+            return;
+        }
+        if (!feof($w['sock'])) {
+            return;
+        }
+        $raw = $w['buf'];
+        fclose($w['sock']);
+        $w['sock'] = null;
+        $w['buf'] = '';
+        $parsed = $this->parseLocalResponse($raw);
+        if ($parsed['ok']) {
+            $w['result_parts'] = [$parsed['content']];
+            $this->finishTask(['worker' => $name, 'ok' => true]);
+            return;
+        }
+        $this->finishTask(['worker' => $name, 'ok' => false, 'kind' => self::finish_rpc_error, 'error' => $parsed['error']]);
+    }
+
+    public function parseLocalResponse($raw)
+    {
+        $fail = function ($error) {
+            return ['ok' => false, 'content' => null, 'error' => $error];
+        };
+        if (!is_string($raw) || $raw === '') {
+            return $fail('local worker returned no data (' . __LINE__ . ')');
+        }
+        $split = strpos($raw, "\r\n\r\n");
+        if ($split === false) {
+            return $fail('local worker response missing header terminator (' . __LINE__ . ')');
+        }
+        $head = substr($raw, 0, $split);
+        $body = substr($raw, $split + 4);
+        $lines = explode("\r\n", $head);
+        $statusLine = array_shift($lines);
+        if (!is_string($statusLine) || !preg_match('#^HTTP/[0-9.]+ ([0-9]{3})#', $statusLine, $m)) {
+            return $fail('local worker response has no http status (' . __LINE__ . ')');
+        }
+        $status = (int) $m[1];
+        $headers = [];
+        foreach ($lines as $line) {
+            $p = strpos($line, ':');
+            if ($p !== false) {
+                $headers[strtolower(trim(substr($line, 0, $p)))] = trim(substr($line, $p + 1));
+            }
+        }
+        if (isset($headers['transfer-encoding']) && stripos($headers['transfer-encoding'], 'chunked') !== false) {
+            $body = $this->httpDechunk($body);
+            if ($body === null) {
+                return $fail('local worker chunked body undecodable (' . __LINE__ . ')');
+            }
+        } elseif (isset($headers['content-length']) && is_numeric($headers['content-length'])) {
+            $body = substr($body, 0, max(0, (int) $headers['content-length']));
+        }
+        $json = $this->JSON_DECODE($body);
+        if ($status !== 200) {
+            $detail = is_array($json) && is_string($json['error'] ?? null) ? substr($json['error'], 0, 500) : 'no detail';
+            return $fail('local worker http ' . $status . ': ' . $detail . ' (' . __LINE__ . ')');
+        }
+        if (!is_array($json)) {
+            return $fail('local worker response is not json (' . __LINE__ . ')');
+        }
+        $content = $json['message']['content'] ?? null;
+        if (!is_string($content)) {
+            return $fail('local worker response has no message content (' . __LINE__ . ')');
+        }
+        return ['ok' => true, 'content' => $content, 'error' => null];
+    }
+
+    public function httpDechunk($body)
+    {
+        $out = '';
+        $rest = $body;
+        while (true) {
+            $eol = strpos($rest, "\r\n");
+            if ($eol === false) {
+                return null;
+            }
+            $sizeText = trim(substr($rest, 0, $eol));
+            $semi = strpos($sizeText, ';');
+            if ($semi !== false) {
+                $sizeText = trim(substr($sizeText, 0, $semi));
+            }
+            if ($sizeText === '' || !ctype_xdigit($sizeText)) {
+                return null;
+            }
+            $size = hexdec($sizeText);
+            $rest = substr($rest, $eol + 2);
+            if ($size === 0) {
+                return $out;
+            }
+            if (strlen($rest) < $size + 2) {
+                return null;
+            }
+            $out .= substr($rest, 0, $size);
+            $rest = substr($rest, $size);
+            if (substr($rest, 0, 2) !== "\r\n") {
+                return null;
+            }
+            $rest = substr($rest, 2);
+            if (strlen($out) > self::local_resp_cap) {
+                return null;
+            }
         }
     }
 
@@ -980,7 +1229,9 @@ class Daemon extends Common
                 fclose($w['sock']);
                 $w['sock'] = null;
             }
-            $w['ready'] = false;
+            /* localWorkerTimeout: no persistent connection to re-establish, so
+               the local slot stays eligible and next_retry alone gates it */
+            $w['ready'] = ($w['kind'] ?? '') === self::local_worker_kind ? true : false;
             $w['next_retry'] = time() + 5;
             $w['pending'] = [];
         }
@@ -1250,6 +1501,9 @@ class Daemon extends Common
     {
         $out = [];
         foreach ($this->workers as $name => $w) {
+            if (($w['kind'] ?? '') === self::local_worker_kind) {
+                continue; /* localWorkerBroadcastExcluded: worker.state broadcasts carry only the Codex workers; the local indicator is fed by the WebUI status probe (statusLocalWorker) */
+            }
             $no = self::strictIntValue(substr($name, 6)); /* daemonAuxStrict */
             $state = ($w['sock'] === null || !$w['ready']) ? 'down' : ($w['task_id'] !== null ? 'running' : 'idle');
             $viewpoint = $state === 'running' ? $this->viewpointLabel($w['task_id']) : null;
@@ -1556,6 +1810,7 @@ class Daemon extends Common
             $id = $this->enqueue([
                 self::opt_priority => max(0, min(10, $priority)),
                 self::opt_prompt => $msg['prompt'],
+                self::opt_mode => (($msg['mode'] ?? '') === 'closed' ? 'closed' : 'open'),
             ]);
             $encEnq = $this->JSON_ENCODE(['event' => 'enqueued', 'id' => $id]);
             if (!is_string($encEnq)) {
@@ -1743,8 +1998,9 @@ class Daemon extends Common
 
     public function enqueue($opt)
     {
-        $st = $this->db->prepare("INSERT INTO tasks (priority, prompt, status, created_at) VALUES (?, ?, 'queued', ?)");
-        $st->execute([$opt[self::opt_priority], $opt[self::opt_prompt], $this->now()]);
+        $mode = ($opt[self::opt_mode] ?? 'open') === 'closed' ? 'closed' : 'open';
+        $st = $this->db->prepare("INSERT INTO tasks (priority, prompt, status, created_at, mode) VALUES (?, ?, 'queued', ?, ?)");
+        $st->execute([$opt[self::opt_priority], $opt[self::opt_prompt], $this->now(), $mode]);
         $id = self::strictIntValue($this->db->lastInsertId()); /* daemonAuxStrict */
         $this->notify(self::event_queued, $this->taskRow($id));
         return $id;
