@@ -245,24 +245,35 @@ return null;
 // Wait until all tasks finish. Returns [id => row] or throws on failure/timeout.
 // Per MAGI error rule: on error, abort the debate instead of forcing a summary.
 function wait_tasks(array $ids, int $timeoutSec = 1500): array {
+$waitStart = time(); /* orchWaitOutcomeRecord: the wait's outcome (ok / failed / cancelled / timeout / empty / query_error), its elapsed seconds and the tasks still pending at an abnormal end are recorded in $GLOBALS so the call sites can name them in their own log context; the return values and exceptions are unchanged */
+$missingSeen = []; /* orchWaitMissingTaskLog: a task id with no row in the queue table reads as 'missing' on every poll and pends like a queued task, so a mistyped or never-enqueued id waited out the whole deadline with no trace; the first sighting per id within one wait is now logged */
 $deadline = time() + $timeoutSec;
 while (true) {
 $q = qdb();
 $ids = array_values(array_filter(array_map(fn($v) => inum_strict($v, -1), $ids), fn($v) => $v > 0)); /* orchWaitIdsStrict: '1.9' must not wait on task 1 */
-if ($ids === []) return [];
+if ($ids === []) { $GLOBALS['orchWaitOutcome'] = 'empty'; $GLOBALS['orchWaitElapsed'] = time() - $waitStart; $GLOBALS['orchWaitPending'] = []; /* orchWaitOutcomeRecord */ logmsg('wait_tasks: no valid task ids in the input; returning an empty result'); /* orchWaitEmptyIdsLog: when every input id was invalid the wait returned an empty array at once and the callers read empty answers out of it with no trace that no task was ever waited on */ return []; }
 $in = implode(',', $ids);
 $rows = [];
+try {
 foreach ($q->query("SELECT id,status,result,error,worker,started_at,finished_at FROM tasks WHERE id IN ($in)") as $r) { $rid=inum_strict($r['id'],-1); if($rid>0) $rows[$rid] = $r; } /* orchTaskRowIdStrict */
+} catch (Throwable $qe) { $GLOBALS['orchWaitOutcome'] = 'query_error'; $GLOBALS['orchWaitElapsed'] = time() - $waitStart; $GLOBALS['orchWaitPending'] = $ids; /* orchWaitOutcomeRecord */ logmsg('wait_tasks poll query failed after ' . (time() - $waitStart) . 's ids=' . implode(',', $ids) . ' class=' . get_class($qe)); /* orchWaitQueryFailLog: a failed poll (locked or corrupt queue database) propagated as a bare database exception, indistinguishable in the chat log from a task failure and with no record of how long the wait had already run; the same exception is rethrown unchanged */ throw $qe; }
 $pending = 0;
+$pendingDesc = []; /* orchWaitTimeoutBreakdownLog: id:status pairs for every task not done at this poll, so an abnormal end can name exactly what never finished */
+foreach ($ids as $id) {
+$st = $rows[$id]['status']?? 'missing';
+if ($st === 'missing' && !isset($missingSeen[$id])) { $missingSeen[$id] = true; logmsg("wait_tasks task $id is not in the queue table (missing); treating it as pending"); /* orchWaitMissingTaskLog */ }
+if ($st!== 'done') { $pending++; $pendingDesc[] = $id. ':'. $st; }
+}
 foreach ($ids as $id) {
 $st = $rows[$id]['status']?? 'missing';
 if ($st === 'failed' || $st === 'cancelled') {
+$GLOBALS['orchWaitOutcome'] = $st; $GLOBALS['orchWaitElapsed'] = time() - $waitStart; $GLOBALS['orchWaitPending'] = $pendingDesc; /* orchWaitOutcomeRecord */
+$others = array_values(array_filter($pendingDesc, fn($d) => !str_starts_with($d, $id. ':'))); if ($others) logmsg("wait_tasks aborting on task $id $st; other tasks still pending: ". implode(',', $others)); /* orchWaitFailPendingLog: the abort discarded the state of every other task in the round (some still running, some never started), so after a failure nobody could tell how far the remaining viewpoints had got; the exception itself is unchanged */
 throw new RuntimeException("task $id $st: ". mb_substr(sstr(/* orchStringStrict */ $rows[$id]['error']?? ''), 0, 200));
 }
-if ($st!== 'done') $pending++;
 }
-if ($pending === 0) return $rows;
-if (time() > $deadline) throw new RuntimeException('回答がタイムアウトしました');
+if ($pending === 0) { $GLOBALS['orchWaitOutcome'] = 'ok'; $GLOBALS['orchWaitElapsed'] = time() - $waitStart; $GLOBALS['orchWaitPending'] = []; /* orchWaitOutcomeRecord */ return $rows; }
+if (time() > $deadline) { $GLOBALS['orchWaitOutcome'] = 'timeout'; $GLOBALS['orchWaitElapsed'] = time() - $waitStart; $GLOBALS['orchWaitPending'] = $pendingDesc; /* orchWaitOutcomeRecord */ logmsg('wait_tasks timeout after '. (time() - $waitStart). 's pending: '. implode(',', $pendingDesc)); /* orchWaitTimeoutBreakdownLog: the timeout exception named neither the tasks that never finished nor their last states (queued, running or missing are indistinguishable in '回答がタイムアウトしました'), nor how long the wait ran; the exception message is unchanged */ throw new RuntimeException('回答がタイムアウトしました'); }
 sleep(2);
 }
 }
@@ -856,7 +867,7 @@ $taskIdsJson = json_encode($allTaskIds);
 if ($taskIdsJson === false) logmsg("chat $chatId task_ids encode failed stage=round"); /* orchTaskIdsEncodeLog: a failed encode was stored as a non-string value with no trace */
 update_chat($chatId, ['task_ids' => $taskIdsJson]);
 logmsg("chat $chatId round $round tasks ". implode(',', $ids));
-$rows = wait_tasks(array_values($ids));
+try { $rows = wait_tasks(array_values($ids)); } catch (Throwable $we) { logmsg("chat $chatId wait failed stage=round round=$round outcome=" . ($GLOBALS['orchWaitOutcome'] ?? 'unknown') . ' elapsed=' . ($GLOBALS['orchWaitElapsed'] ?? 0) . ' pending=' . (!empty($GLOBALS['orchWaitPending']) && is_array($GLOBALS['orchWaitPending']) ? implode(',', $GLOBALS['orchWaitPending']) : 'none')); /* orchWaitRoundFailLog: a wait that ended abnormally reached this caller as a bare exception (a task failure, or the bare timeout text), so the chat error log named neither the round whose tasks were being waited on nor how the wait ended; the same exception is rethrown unchanged */ throw $we; }
 $taskRowsAll = array_merge($taskRowsAll, array_values($rows));
 foreach ($ids as $name => $id) $claims[$name] = sstr($rows[$id]['result'] ?? ''); /* orchStringStrict */
 }
@@ -891,7 +902,7 @@ $taskIdsJsonF = json_encode($allTaskIds);
 if ($taskIdsJsonF === false) logmsg("chat $chatId task_ids encode failed stage=integration"); /* orchTaskIdsEncodeLog */
 update_chat($chatId, ['task_id' => $fid, 'task_ids' => $taskIdsJsonF]);
 logmsg("chat $chatId integration task $fid");
-$rows = wait_tasks([$fid]);
+try { $rows = wait_tasks([$fid]); } catch (Throwable $we) { logmsg("chat $chatId wait failed stage=integration outcome=" . ($GLOBALS['orchWaitOutcome'] ?? 'unknown') . ' elapsed=' . ($GLOBALS['orchWaitElapsed'] ?? 0) . ' pending=' . (!empty($GLOBALS['orchWaitPending']) && is_array($GLOBALS['orchWaitPending']) ? implode(',', $GLOBALS['orchWaitPending']) : 'none')); /* orchWaitIntegrationFailLog: the integration wait had the same invisibility as the round wait; the same exception is rethrown unchanged */ throw $we; }
 $taskRowsAll = array_merge($taskRowsAll, array_values($rows));
 $answer = sstr($rows[$fid]['result'] ?? ''); /* orchStringStrict */
 $images = collect_chat_images($taskRowsAll, array_merge([$answer], array_values($claims)));
