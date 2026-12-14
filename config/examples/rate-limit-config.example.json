@@ -1,0 +1,1 @@
+{"threshold_credits_balance":10000,"resume_credits_balance":12000,"check_interval_sec":300,"report_start_used_percent":90,"report_step_percent":1,"slack_notify":true}
