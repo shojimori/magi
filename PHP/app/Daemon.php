@@ -49,6 +49,7 @@ class Daemon extends Common
     public $clientFragAnomalySeen;
     public $clientHandshakeSeen;
     public $workerHandshakeSeen;
+    public $lastReloadAt;
     public $recoverFallbackSeen;
     public $unknownMethodSeen;
     public $claimIdSkipSeen;
@@ -75,6 +76,7 @@ class Daemon extends Common
         $this->clientFragAnomalySeen = [];
         $this->clientHandshakeSeen = [];
         $this->workerHandshakeSeen = [];
+        $this->lastReloadAt = 0; /* daemonClientReloadLimitLog: epoch of the last accepted webui.reload broadcast */
         $this->recoverFallbackSeen = [];
         $this->unknownMethodSeen = [];
         $this->claimIdSkipSeen = [];
@@ -251,9 +253,11 @@ class Daemon extends Common
             $this->logger->debug($name . ' ws handshake failed');
             return;
         }
-        /* daemonWorkerHandshakeAcceptLog: a 101 response was trusted on its status line alone; the Sec-WebSocket-Accept value was never compared with the key that was sent, the response's own Upgrade/Connection headers went unchecked, and an extension or subprotocol the daemon never offered was accepted as negotiated, so a peer that answered 101 without proving it holds the key was used indistinguishably from the real app-server. Tracing only (first occurrence per worker and reason): the connection is used exactly as before; rejecting such a response is a behaviour change and stays pending judgement. Header values are logged only when short printable tokens, otherwise as lengths; the sent key itself is never logged. */
+        /* daemonWorkerHandshakeAcceptLog: a 101 response was once trusted on its status line alone; the Sec-WebSocket-Accept value is now compared with the key that was sent, the response's own Upgrade/Connection headers are checked, and an extension or subprotocol the daemon never offered fails verification. Each violation is still traced (first occurrence per worker and reason), and any violation rejects the response: the socket is closed and the worker retried later instead of being used. Header values are logged only when short printable tokens, otherwise as lengths; the sent key itself is never logged. */
         $hsHead = substr($resp, 0, strpos($resp, "\r\n\r\n"));
-        $hsFire = function ($hsReason, $hsMsg) use ($name) {
+        $hsViol = []; /* daemonWorkerHandshakeRejectLog: per-attempt violation list for this handshake */
+        $hsFire = function ($hsReason, $hsMsg) use ($name, &$hsViol) {
+            $hsViol[] = $hsReason;
             $hsSeenKey = $name . ':' . $hsReason;
             if (!isset($this->workerHandshakeSeen[$hsSeenKey])) {
                 $this->workerHandshakeSeen[$hsSeenKey] = true;
@@ -269,25 +273,32 @@ class Daemon extends Common
         };
         $hsExpectedAccept = base64_encode(sha1($key . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
         if (!preg_match('/^Sec-WebSocket-Accept:[ \t]*(.*)$/mi', $hsHead, $hsM)) {
-            $hsFire('accept_missing', $name . ' ws handshake accepted without a Sec-WebSocket-Accept header (' . __LINE__ . ')'); /* daemonWorkerAcceptMissingLog: RFC 6455 requires the 101 response to prove possession of the sent key via Sec-WebSocket-Accept; its absence was accepted with no trace */
+            $hsFire('accept_missing', $name . ' ws handshake rejected: missing Sec-WebSocket-Accept header (' . __LINE__ . ')'); /* daemonWorkerAcceptMissingLog: RFC 6455 requires the 101 response to prove possession of the sent key via Sec-WebSocket-Accept; its absence was accepted with no trace */
         } elseif (trim($hsM[1]) !== $hsExpectedAccept) {
-            $hsFire('accept_mismatch', $name . ' ws handshake accepted with a Sec-WebSocket-Accept value that does not match the sent key value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerAcceptMismatchLog: an accept value computed for a different key (or by a peer that never saw the key) was accepted with no trace (the sent key itself is never logged) */
+            $hsFire('accept_mismatch', $name . ' ws handshake rejected: Sec-WebSocket-Accept value does not match the sent key value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerAcceptMismatchLog: an accept value computed for a different key (or by a peer that never saw the key) was accepted with no trace (the sent key itself is never logged) */
         }
         if (!preg_match('/^Upgrade:[ \t]*(.*)$/mi', $hsHead, $hsM)) {
-            $hsFire('upgrade_missing', $name . ' ws handshake accepted without an Upgrade response header (' . __LINE__ . ')'); /* daemonWorkerHandshakeUpgradeLog: RFC 6455 requires "Upgrade: websocket" in the 101 response; its absence was accepted with no trace */
+            $hsFire('upgrade_missing', $name . ' ws handshake rejected: missing Upgrade response header (' . __LINE__ . ')'); /* daemonWorkerHandshakeUpgradeLog: RFC 6455 requires "Upgrade: websocket" in the 101 response; its absence was accepted with no trace */
         } elseif (!in_array('websocket', $hsTokens($hsM[1]), true)) {
-            $hsFire('upgrade_invalid', $name . ' ws handshake accepted with Upgrade response value lacking the websocket token value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeUpgradeLog: a 101 response naming another protocol in Upgrade was accepted as a WebSocket connection with no trace */
+            $hsFire('upgrade_invalid', $name . ' ws handshake rejected: Upgrade response value lacking the websocket token value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeUpgradeLog: a 101 response naming another protocol in Upgrade was accepted as a WebSocket connection with no trace */
         }
         if (!preg_match('/^Connection:[ \t]*(.*)$/mi', $hsHead, $hsM)) {
-            $hsFire('connection_missing', $name . ' ws handshake accepted without a Connection response header (' . __LINE__ . ')'); /* daemonWorkerHandshakeConnectionLog: RFC 6455 requires "Connection: Upgrade" in the 101 response; its absence was accepted with no trace */
+            $hsFire('connection_missing', $name . ' ws handshake rejected: missing Connection response header (' . __LINE__ . ')'); /* daemonWorkerHandshakeConnectionLog: RFC 6455 requires "Connection: Upgrade" in the 101 response; its absence was accepted with no trace */
         } elseif (!in_array('upgrade', $hsTokens($hsM[1]), true)) {
-            $hsFire('connection_invalid', $name . ' ws handshake accepted with Connection response value lacking the upgrade token value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeConnectionLog: a 101 response whose Connection header lacks the upgrade token was accepted as a WebSocket connection with no trace */
+            $hsFire('connection_invalid', $name . ' ws handshake rejected: Connection response value lacking the upgrade token value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeConnectionLog: a 101 response whose Connection header lacks the upgrade token was accepted as a WebSocket connection with no trace */
         }
         if (preg_match('/^Sec-WebSocket-Extensions:[ \t]*(.*)$/mi', $hsHead, $hsM)) {
-            $hsFire('extensions_unoffered', $name . ' ws handshake accepted with an unoffered Sec-WebSocket-Extensions response value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeExtensionsLog: the daemon never offers an extension, so any extension named in the 101 response was never negotiated; it was accepted with no trace */
+            $hsFire('extensions_unoffered', $name . ' ws handshake rejected: unoffered Sec-WebSocket-Extensions response value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeExtensionsLog: the daemon never offers an extension, so any extension named in the 101 response was never negotiated; it was accepted with no trace */
         }
         if (preg_match('/^Sec-WebSocket-Protocol:[ \t]*(.*)$/mi', $hsHead, $hsM)) {
-            $hsFire('protocol_unoffered', $name . ' ws handshake accepted with an unoffered Sec-WebSocket-Protocol response value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeProtocolLog: the daemon never offers a subprotocol, so any subprotocol named in the 101 response was never negotiated; it was accepted with no trace */
+            $hsFire('protocol_unoffered', $name . ' ws handshake rejected: unoffered Sec-WebSocket-Protocol response value=' . $hsVal($hsM[1]) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeProtocolLog: the daemon never offers a subprotocol, so any subprotocol named in the 101 response was never negotiated; it was accepted with no trace */
+        }
+        if ($hsViol !== []) {
+            fclose($sock);
+            $w['next_retry'] = time() + 5;
+            $this->logger->debug($name . ' ws handshake rejected reasons=' . implode(',', $hsViol) . ' (' . __LINE__ . ')'); /* daemonWorkerHandshakeRejectLog: a 101 response that fails verification (accept missing/mismatched, upgrade/connection missing or invalid, unoffered extension or protocol) is now refused instead of used; the per-reason traces above remain first-occurrence per worker, this line fires on every rejection and names every reason that fired for this attempt */
+            $this->logger->debug($name . ' ws handshake failed');
+            return;
         }
         $rest = substr($resp, strpos($resp, "\r\n\r\n") + 4);
         stream_set_blocking($sock, false);
@@ -1016,9 +1027,18 @@ class Daemon extends Common
             if ($frame === null) {
                 break;
             }
-            if (strlen($w['buf']) >= 2 && (ord($w['buf'][1]) & 0x80) !== 0 && !isset($this->wsMaskRuleSeen['worker:' . $name])) {
-                $this->wsMaskRuleSeen['worker:' . $name] = true;
-                $this->logger->debug($name . ' masked frame received from server-side peer opcode=' . $frame['opcode'] . ' len=' . strlen($frame['payload']) . ' (first occurrence per worker) (' . __LINE__ . ')'); /* daemonWorkerMaskedFrameLog: a frame from a worker app-server (the server side of a daemon-initiated connection) arrived masked, which RFC 6455 forbids for server-to-client frames; wsParse strips the mask without recording it, so a peer violating the framing rules was indistinguishable from a conforming one */
+            if (strlen($w['buf']) >= 2 && (ord($w['buf'][1]) & 0x80) !== 0) {
+                $this->logger->debug($name . ' masked frame from server-side peer rejected opcode=' . $frame['opcode'] . ' len=' . strlen($frame['payload']) . '; dropping connection (' . __LINE__ . ')'); /* daemonWorkerMaskedFrameRejectLog: a frame from a worker app-server (the server side of a daemon-initiated connection) arrived masked, which RFC 6455 forbids for server-to-client frames; the connection is now dropped with the standard disconnect sequence instead of unmasking and processing the frame */
+                fclose($w['sock']);
+                $w['sock'] = null;
+                $w['ready'] = false;
+                $w['next_retry'] = time() + 5;
+                $w['buf'] = '';
+                $w['frag'] = '';
+                if ($w['task_id'] !== null) {
+                    $this->finishTask(['worker' => $name, 'ok' => false, 'kind' => self::finish_worker_disconnected, 'error' => 'worker masked frame (' . __LINE__ . ')']);
+                }
+                return;
             }
             $w['buf'] = $frame['rest'];
             if ($frame['opcode'] === 9) {
@@ -1026,7 +1046,17 @@ class Daemon extends Common
                 continue;
             }
             if ($frame['opcode'] === 8) {
-                continue;
+                $this->logger->debug($name . ' close frame received; dropping connection (' . __LINE__ . ')'); /* daemonWorkerCloseFrameLog: a worker close frame was silently swallowed and the connection carried on, stranding any partially accumulated fragment into the next message; the connection is now dropped like the client side, which also clears the fragment buffer */
+                fclose($w['sock']);
+                $w['sock'] = null;
+                $w['ready'] = false;
+                $w['next_retry'] = time() + 5;
+                $w['buf'] = '';
+                $w['frag'] = '';
+                if ($w['task_id'] !== null) {
+                    $this->finishTask(['worker' => $name, 'ok' => false, 'kind' => self::finish_worker_disconnected, 'error' => 'worker closed connection (' . __LINE__ . ')']);
+                }
+                return;
             }
             if ($frame['opcode'] !== 0 && $frame['opcode'] !== 1 && !isset($this->nonTextFrameSeen[$frame['opcode']])) {
                 $this->nonTextFrameSeen[$frame['opcode']] = true;
@@ -1298,7 +1328,7 @@ class Daemon extends Common
             return;
         }
         stream_set_blocking($sock, false);
-        $this->clients[(int) $sock] = ['sock' => $sock, 'buf' => '', 'frag' => '', 'handshaken' => false, 'readonly' => false];
+        $this->clients[(int) $sock] = ['sock' => $sock, 'buf' => '', 'frag' => '', 'handshaken' => false, 'readonly' => false, 'path' => ''];
     }
 
     public function readClient($cid)
@@ -1337,9 +1367,11 @@ class Daemon extends Common
                 unset($this->clients[$cid]);
                 return;
             }
-            /* daemonClientHandshakeHeaderLog: the opening handshake is accepted on the Sec-WebSocket-Key alone; the remaining RFC 6455 handshake requirements are never validated, so a client that omits or falsifies them was accepted indistinguishably from a conforming one. Tracing only (first occurrence per reason): the 101 response, the accept value and the readonly decision are unchanged; rejecting such handshakes is a behaviour change and stays pending judgement. Header values are logged only when short printable tokens, otherwise as lengths; the key itself is never logged. */
+            /* daemonClientHandshakeHeaderLog: the opening handshake was once accepted on the Sec-WebSocket-Key alone; the remaining RFC 6455 handshake requirements are now validated. Each violation is still traced (first occurrence per reason), and any violation rejects the handshake: the connection is dropped before the 101 response, the accept computation and the readonly decision. Header values are logged only when short printable tokens, otherwise as lengths; the key itself is never logged. */
             $hchkHead = substr($c['buf'], 0, strpos($c['buf'], "\r\n\r\n"));
-            $hchkFire = function ($hchkKey, $hchkMsg) {
+            $hchkViol = []; /* daemonClientHandshakeRejectLog: per-connection violation list for this handshake */
+            $hchkFire = function ($hchkKey, $hchkMsg) use (&$hchkViol) {
+                $hchkViol[] = $hchkKey;
                 if (!isset($this->clientHandshakeSeen[$hchkKey])) {
                     $this->clientHandshakeSeen[$hchkKey] = true;
                     $this->logger->debug($hchkMsg);
@@ -1353,43 +1385,52 @@ class Daemon extends Common
                 return array_map(function ($hchkT) { return strtolower(trim($hchkT)); }, explode(',', $hchkV));
             };
             if (!preg_match('/^Upgrade:[ \t]*(.*)$/mi', $hchkHead, $hchkM)) {
-                $hchkFire('upgrade_missing', 'client handshake accepted without an Upgrade header (' . __LINE__ . ')'); /* daemonClientHandshakeUpgradeLog: RFC 6455 requires "Upgrade: websocket" in the opening handshake; its absence was accepted with no trace */
+                $hchkFire('upgrade_missing', 'client handshake rejected: missing Upgrade header (' . __LINE__ . ')'); /* daemonClientHandshakeUpgradeLog: RFC 6455 requires "Upgrade: websocket" in the opening handshake; its absence was accepted with no trace */
             } elseif (!in_array('websocket', $hchkTokens($hchkM[1]), true)) {
-                $hchkFire('upgrade_invalid', 'client handshake accepted with Upgrade value lacking the websocket token value=' . $hchkVal($hchkM[1]) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeUpgradeLog: an Upgrade header naming another protocol was accepted as a WebSocket handshake with no trace */
+                $hchkFire('upgrade_invalid', 'client handshake rejected: Upgrade value lacking the websocket token value=' . $hchkVal($hchkM[1]) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeUpgradeLog: an Upgrade header naming another protocol was accepted as a WebSocket handshake with no trace */
             }
             if (!preg_match('/^Connection:[ \t]*(.*)$/mi', $hchkHead, $hchkM)) {
-                $hchkFire('connection_missing', 'client handshake accepted without a Connection header (' . __LINE__ . ')'); /* daemonClientHandshakeConnectionLog: RFC 6455 requires "Connection: Upgrade" in the opening handshake; its absence was accepted with no trace */
+                $hchkFire('connection_missing', 'client handshake rejected: missing Connection header (' . __LINE__ . ')'); /* daemonClientHandshakeConnectionLog: RFC 6455 requires "Connection: Upgrade" in the opening handshake; its absence was accepted with no trace */
             } elseif (!in_array('upgrade', $hchkTokens($hchkM[1]), true)) {
-                $hchkFire('connection_invalid', 'client handshake accepted with Connection value lacking the upgrade token value=' . $hchkVal($hchkM[1]) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeConnectionLog: a Connection header without the upgrade token was accepted as a WebSocket handshake with no trace */
+                $hchkFire('connection_invalid', 'client handshake rejected: Connection value lacking the upgrade token value=' . $hchkVal($hchkM[1]) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeConnectionLog: a Connection header without the upgrade token was accepted as a WebSocket handshake with no trace */
             }
             if (!preg_match('/^Sec-WebSocket-Version:[ \t]*(.*)$/mi', $hchkHead, $hchkM)) {
-                $hchkFire('version_missing', 'client handshake accepted without a Sec-WebSocket-Version header (' . __LINE__ . ')'); /* daemonClientHandshakeVersionLog: RFC 6455 requires Sec-WebSocket-Version in the opening handshake; its absence was accepted with no trace */
+                $hchkFire('version_missing', 'client handshake rejected: missing Sec-WebSocket-Version header (' . __LINE__ . ')'); /* daemonClientHandshakeVersionLog: RFC 6455 requires Sec-WebSocket-Version in the opening handshake; its absence was accepted with no trace */
             } elseif (trim($hchkM[1]) !== '13') {
-                $hchkFire('version_other', 'client handshake accepted with Sec-WebSocket-Version value=' . $hchkVal($hchkM[1]) . ' instead of 13 (' . __LINE__ . ')'); /* daemonClientHandshakeVersionLog: a handshake naming another WebSocket version was answered with the version-13 accept computation and no trace */
+                $hchkFire('version_other', 'client handshake rejected: Sec-WebSocket-Version value=' . $hchkVal($hchkM[1]) . ' instead of 13 (' . __LINE__ . ')'); /* daemonClientHandshakeVersionLog: a handshake naming another WebSocket version was answered with the version-13 accept computation and no trace */
             }
             if (preg_match('/^([A-Za-z]+) /', $hchkHead, $hchkM) && $hchkM[1] !== 'GET') {
-                $hchkFire('method', 'client handshake accepted with request method=' . $hchkM[1] . ' instead of GET (' . __LINE__ . ')'); /* daemonClientHandshakeMethodLog: RFC 6455 requires the opening handshake to be a GET request; any other method was accepted with no trace (and also bypassed the GET-only /notify readonly match below) */
+                $hchkFire('method', 'client handshake rejected: request method=' . $hchkM[1] . ' instead of GET (' . __LINE__ . ')'); /* daemonClientHandshakeMethodLog: RFC 6455 requires the opening handshake to be a GET request; any other method was accepted with no trace (and also bypassed the GET-only /notify readonly match below) */
             }
             if (preg_match('/^[A-Za-z]+ (\/[^ ]*)/', $hchkHead, $hchkM) && $hchkM[1] !== '/' && $hchkM[1] !== '/ws' && strpos($hchkM[1], '/notify') !== 0) {
-                $hchkFire('path', 'client handshake accepted for unrecognized path value=' . $hchkVal($hchkM[1]) . ' (' . __LINE__ . ')'); /* daemonClientHandshakePathLog: the only request targets the known clients use are / (daemon_send and the orchestrator), /ws (the WebUI through the proxy) and /notify (the readonly feed); any other target was accepted with no trace */
+                $hchkFire('path', 'client handshake rejected: unrecognized path value=' . $hchkVal($hchkM[1]) . ' (' . __LINE__ . ')'); /* daemonClientHandshakePathLog: the only request targets the known clients use are / (daemon_send and the orchestrator), /ws (the WebUI through the proxy) and /notify (the readonly feed); any other target was accepted with no trace */
             }
             $hchkKeyRaw = base64_decode(trim($m[1]), true);
             if ($hchkKeyRaw === false || strlen($hchkKeyRaw) !== 16) {
-                $hchkFire('key_format', 'client handshake accepted with a Sec-WebSocket-Key that is not a base64-encoded 16-byte nonce decoded=' . ($hchkKeyRaw === false ? 'invalid' : (string) strlen($hchkKeyRaw)) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeKeyFormatLog: RFC 6455 requires the key to be a base64-encoded 16-byte nonce; any other value was fed to the accept computation with no trace (the key value itself is never logged) */
+                $hchkFire('key_format', 'client handshake rejected: Sec-WebSocket-Key is not a base64-encoded 16-byte nonce decoded=' . ($hchkKeyRaw === false ? 'invalid' : (string) strlen($hchkKeyRaw)) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeKeyFormatLog: RFC 6455 requires the key to be a base64-encoded 16-byte nonce; any other value was fed to the accept computation with no trace (the key value itself is never logged) */
             }
             $hchkKeyCount = preg_match_all('/^Sec-WebSocket-Key:/mi', $hchkHead, $hchkDm);
             if ($hchkKeyCount > 1) {
-                $hchkFire('key_dup', 'client handshake accepted with duplicate Sec-WebSocket-Key headers count=' . $hchkKeyCount . '; the first value was used (' . __LINE__ . ')'); /* daemonClientHandshakeDupKeyLog: with duplicate key headers the first match silently determined the accept value and the remaining ones were ignored with no trace */
+                $hchkFire('key_dup', 'client handshake rejected: duplicate Sec-WebSocket-Key headers count=' . $hchkKeyCount . '; the first value was used (' . __LINE__ . ')'); /* daemonClientHandshakeDupKeyLog: with duplicate key headers the first match silently determined the accept value and the remaining ones were ignored with no trace */
             }
             if (!preg_match('/^Host:[ \t]*(.*)$/mi', $hchkHead, $hchkM) || trim($hchkM[1]) === '') {
-                $hchkFire('host_missing', 'client handshake accepted without a Host header (' . __LINE__ . ')'); /* daemonClientHandshakeHostLog: RFC 6455 requires a Host header in the opening handshake; its absence (or an empty value) was accepted with no trace (the daemon never reads Host, so nothing downstream noticed) */
+                $hchkFire('host_missing', 'client handshake rejected: missing Host header (' . __LINE__ . ')'); /* daemonClientHandshakeHostLog: RFC 6455 requires a Host header in the opening handshake; its absence (or an empty value) was accepted with no trace (the daemon never reads Host, so nothing downstream noticed) */
             }
             $hchkHostCount = preg_match_all('/^Host:/mi', $hchkHead, $hchkDm);
             if ($hchkHostCount > 1) {
-                $hchkFire('host_dup', 'client handshake accepted with duplicate Host headers count=' . $hchkHostCount . ' (' . __LINE__ . ')'); /* daemonClientHandshakeHostDupLog: duplicate Host headers were accepted with no trace; the value is never read, so the ambiguity stayed invisible */
+                $hchkFire('host_dup', 'client handshake rejected: duplicate Host headers count=' . $hchkHostCount . ' (' . __LINE__ . ')'); /* daemonClientHandshakeHostDupLog: duplicate Host headers were accepted with no trace; the value is never read, so the ambiguity stayed invisible */
             }
-            if (preg_match('#^GET (/[^ ]*)#', $c['buf'], $pm) && strpos($pm[1], '/notify') === 0) {
-                $c['readonly'] = true;
+            if ($hchkViol !== []) {
+                $this->logger->debug('client handshake rejected reasons=' . implode(',', $hchkViol) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeRejectLog: any opening-handshake violation now drops the connection before the 101 response is sent; the per-reason traces above remain first-occurrence, this line fires on every rejection and names every reason that fired for this connection */
+                fclose($c['sock']);
+                unset($this->clients[$cid]);
+                return;
+            }
+            if (preg_match('#^GET (/[^ ]*)#', $c['buf'], $pm)) {
+                $c['path'] = $pm[1]; /* daemonClientReloadLimitLog: the handshake path is kept on the client record so handleClientMessage can restrict webui.reload to the local '/' channel */
+                if (strpos($pm[1], '/notify') === 0) {
+                    $c['readonly'] = true;
+                }
             }
             $accept = base64_encode(sha1(trim($m[1]) . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
             $resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " . $accept . "\r\n\r\n";
@@ -1431,9 +1472,11 @@ class Daemon extends Common
             if ($frame === null) {
                 break;
             }
-            if (strlen($this->clients[$cid]['buf']) >= 2 && (ord($this->clients[$cid]['buf'][1]) & 0x80) === 0 && !isset($this->wsMaskRuleSeen['client'])) {
-                $this->wsMaskRuleSeen['client'] = true;
-                $this->logger->debug('unmasked frame received from client opcode=' . $frame['opcode'] . ' len=' . strlen($frame['payload']) . ' (first occurrence) (' . __LINE__ . ')'); /* daemonClientUnmaskedFrameLog: a frame from a WebUI client arrived without a mask, which RFC 6455 forbids for client-to-server frames; wsParse accepts masked and unmasked frames identically, so a non-conforming sender was indistinguishable from a conforming browser client */
+            if (strlen($this->clients[$cid]['buf']) >= 2 && (ord($this->clients[$cid]['buf'][1]) & 0x80) === 0) {
+                $this->logger->debug('unmasked frame from client rejected opcode=' . $frame['opcode'] . ' len=' . strlen($frame['payload']) . '; dropping connection (' . __LINE__ . ')'); /* daemonClientUnmaskedFrameRejectLog: a frame from a WebUI client arrived without a mask, which RFC 6455 forbids for client-to-server frames; the connection is now dropped instead of processing the frame */
+                fclose($this->clients[$cid]['sock']);
+                unset($this->clients[$cid]);
+                break;
             }
             $this->clients[$cid]['buf'] = $frame['rest'];
             if ($frame['opcode'] === 9) {
@@ -1502,6 +1545,22 @@ class Daemon extends Common
             $this->logger->debug('client enqueue dropped reason=' . $guardReason . ' (' . __LINE__ . ')'); /* daemonClientEnqueueGuardLog: an enqueue whose prompt failed the guard was discarded with no trace and no acknowledgement */
         }
         if (($msg['type'] ?? '') === self::event_webui_reload) {
+            $reloadLimit = null;
+            if (($this->clients[$cid]['path'] ?? '') !== '/') {
+                $reloadLimit = 'source';
+            } elseif (time() - $this->lastReloadAt < 10) {
+                $reloadLimit = 'rate';
+            }
+            if ($reloadLimit !== null) {
+                $this->logger->debug('client webui.reload rejected limit=' . $reloadLimit . ' cid=' . $cid . ' (' . __LINE__ . ')'); /* daemonClientReloadLimitLog: webui.reload is restricted to clients that handshook on the local '/' path (daemon_send / reload-webui.php; browser clients use /ws, the readonly feed /notify) and to one accepted broadcast per 10 seconds; a rejected request broadcasts nothing and is acknowledged with clients=0 and the limit kind */
+                $encReload = $this->JSON_ENCODE(['event' => 'webui.reload.sent', 'clients' => 0, 'limited' => $reloadLimit]);
+                if (!is_string($encReload)) {
+                    $this->logger->debug('client response encode failed event=webui.reload.sent clients=0 (' . __LINE__ . ')'); /* daemonClientRespEncodeLog: a failed encode was framed as an empty payload and the reload rejection was lost with no trace */
+                }
+                $this->wsSend($this->clients[$cid]['sock'], $encReload, false);
+                return;
+            }
+            $this->lastReloadAt = time();
             $reloadReason = $msg['reason'] ?? null;
             if (is_string($reloadReason) && strlen($reloadReason) > 2000) {
                 $this->logger->debug('client webui.reload reason truncated len=' . strlen($reloadReason) . ' (' . __LINE__ . ')'); /* daemonClientReloadReasonLog: an over-long webui.reload reason was silently cut to 2000 bytes */
@@ -1594,13 +1653,19 @@ class Daemon extends Common
             $offset = 10;
         }
         if ($opcode === 8 || $opcode === 9 || $opcode === 10) {
-            if ($payLen > 125 && !isset($this->wsControlFrameSeen['len:' . $opcode])) {
-                $this->wsControlFrameSeen['len:' . $opcode] = true;
-                $this->logger->debug('control frame with oversized payload passed through opcode=' . $opcode . ' len=' . $payLen . ' (first occurrence per opcode) (' . __LINE__ . ')'); /* daemonWsControlFrameLog: a control frame (close/ping/pong) carrying more than the 125-byte protocol maximum was parsed and acted on with no trace that the peer had violated the framing rules */
+            if ($payLen > 125) {
+                if (!isset($this->wsControlFrameSeen['len:' . $opcode])) {
+                    $this->wsControlFrameSeen['len:' . $opcode] = true;
+                    $this->logger->debug('control frame with oversized payload rejected opcode=' . $opcode . ' len=' . $payLen . ' (first occurrence per opcode) (' . __LINE__ . ')'); /* daemonWsControlFrameLog: a control frame (close/ping/pong) carrying more than the 125-byte protocol maximum is now rejected (false, so both callers drop the connection) instead of being parsed and acted on */
+                }
+                return false;
             }
-            if (!$fin && !isset($this->wsControlFrameSeen['frag:' . $opcode])) {
-                $this->wsControlFrameSeen['frag:' . $opcode] = true;
-                $this->logger->debug('fragmented control frame passed through opcode=' . $opcode . ' len=' . $payLen . ' (first occurrence per opcode) (' . __LINE__ . ')'); /* daemonWsControlFrameLog: a fragmented control frame (fin=0) was parsed and acted on with no trace; control frames must not be fragmented */
+            if (!$fin) {
+                if (!isset($this->wsControlFrameSeen['frag:' . $opcode])) {
+                    $this->wsControlFrameSeen['frag:' . $opcode] = true;
+                    $this->logger->debug('fragmented control frame rejected opcode=' . $opcode . ' len=' . $payLen . ' (first occurrence per opcode) (' . __LINE__ . ')'); /* daemonWsControlFrameLog: a fragmented control frame (fin=0) is now rejected (false, so both callers drop the connection) instead of being parsed and acted on; control frames must not be fragmented */
+                }
+                return false;
             }
         }
         if ($payLen > $maxPayLen) {
