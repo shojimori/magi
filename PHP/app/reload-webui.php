@@ -5,14 +5,29 @@
 // デーモン(127.0.0.1:4510)へローカル接続して発火する。ブラウザ側(/notify)は
 // 通知専用のため、この発火はローカルCLIと認証済みAPI経由でのみ可能。
 
+require_once dirname(__DIR__) . '/paths.php';
+
 class ReloadWebui
 {
     public const daemon_host = '127.0.0.1';
     public const daemon_port = 4510;
+    public const client_secret_path = MAGI_CLIENT_SECRET;
     public const event_sent = 'webui.reload.sent';
     public const event_webui_reload = 'webui.reload';
     public const timeout_sec = 5;
     public const __end = null;
+
+
+    public function clientSecret()
+    {
+        /* reloadClientSecretLog: same guards as the daemon side (no symlink, bounded read, token charset); the value is never printed or logged */
+        $raw = is_link(self::client_secret_path) ? false : @file_get_contents(self::client_secret_path, false, null, 0, 8193);
+        if ($raw === false || strlen($raw) > 8192) {
+            return null;
+        }
+        $v = trim($raw);
+        return preg_match('#^[A-Za-z0-9._~+/=:-]{1,4096}$#', $v) ? $v : null;
+    }
 
     public function writeAll($sock, $data)
     {
@@ -40,7 +55,13 @@ class ReloadWebui
         }
         stream_set_timeout($sock, self::timeout_sec);
         $key = base64_encode(random_bytes(16));
-        if (!$this->writeAll($sock, "GET / HTTP/1.1\r\nHost: " . self::daemon_host . ':' . self::daemon_port . "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . $key . "\r\nSec-WebSocket-Version: 13\r\n\r\n")) {
+        $clientSecret = $this->clientSecret();
+        if ($clientSecret === null) {
+            fwrite(STDERR, 'client secret unavailable (' . __LINE__ . ")\n");
+            fclose($sock);
+            return 1;
+        }
+        if (!$this->writeAll($sock, "GET / HTTP/1.1\r\nHost: " . self::daemon_host . ':' . self::daemon_port . "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . $key . "\r\nSec-WebSocket-Version: 13\r\nX-Magi-Client-Secret: " . $clientSecret . "\r\n\r\n")) {
             fwrite(STDERR, 'daemon handshake write failed (' . __LINE__ . ")\n");
             fclose($sock);
             return 1;
