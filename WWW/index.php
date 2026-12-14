@@ -1,23 +1,24 @@
 <?php
 // MAGI WebUI P0: auth session, dashboard, tasks, enqueue/chat via daemon WS, cancel.
 declare(strict_types=1);
-$CONFIG = '/home/muse/codex-coproc/webui-config.json';
-$QUEUE_DB = '/home/muse/codex-coproc/queue.sqlite3';
-$RATE_STATE = '/home/muse/codex-coproc/rate-limit-state.json';
-$WEBUI_DB = '/home/muse/codex-coproc/webui-data/webui.sqlite3';
-$ORCHESTRATOR = '/home/muse/codex-coproc/magi-chat-orchestrator.php';
-$WEBUI_DATA = '/home/muse/codex-coproc/webui-data';
-$UPLOAD_DIR = '/home/muse/codex-coproc/webui-uploads';
+require_once __DIR__ . '/../PHP/paths.php';
+$CONFIG = MAGI_CONFIG_FILE;
+$QUEUE_DB = MAGI_QUEUE_DB;
+$RATE_STATE = MAGI_RATE_LIMIT_STATE;
+$WEBUI_DB = MAGI_WEBUI_DB;
+$ORCHESTRATOR = MAGI_PHP_DIR . '/magi-chat-orchestrator.php';
+$WEBUI_DATA = MAGI_STATE_DIR;
+$UPLOAD_DIR = MAGI_UPLOADS_DIR;
 $UPLOAD_MAX = 20*1024*1024;
-$IMAGE_DIR = '/home/muse/codex-coproc/webui-data/images';
-$SPA_VERSION = basename(realpath(__DIR__) ?: __DIR__);
+$IMAGE_DIR = MAGI_IMAGES_DIR;
+$SPA_VERSION = magi_spa_version() ?? basename(realpath(__DIR__) ?: __DIR__);
 $APP_VERSION = preg_match('/^(\d{4})(\d{2})(\d{2})(\d{6})$/',$SPA_VERSION,$m) ? 'v'.$m[1].'.'.$m[2].'.'.$m[3].'+'.$m[4] : 'v'.$SPA_VERSION;
-$CLAUDE_USAGE = '/home/muse/codex-coproc/webui-data/claude-usage.json';
-$MOVIE_RENDER_DIR = '/home/muse/codex-coproc/webui-data/movie-renders';
-$VOICE_DIR = '/home/muse/codex-coproc/webui-data/voice';
-$TTS_LIB = '/home/muse/codex-coproc/tts/lib';
-require_once '/home/muse/codex-coproc/magi-movie-lib.php';
-require_once '/home/muse/codex-coproc/magi-scheduler-lib.php';
+$CLAUDE_USAGE = MAGI_STATE_DIR . '/claude-usage.json';
+$MOVIE_RENDER_DIR = MAGI_MOVIE_OUTPUT_DIR;
+$VOICE_DIR = MAGI_VOICE_DIR;
+$TTS_LIB = MAGI_TTS_LIB;
+require_once MAGI_PHP_DIR . '/magi-movie-lib.php';
+require_once MAGI_PHP_DIR . '/magi-scheduler-lib.php';
 
 session_set_cookie_params(['lifetime'=>0,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Lax']);
 session_start();
@@ -585,8 +586,8 @@ function asset_file_path(string $hash): ?string { global $WEBUI_DATA;
   // Only a regular image file directly inside assets/; reject symlinks
   // escaping the directory and non-image siblings (hash.txt, dirs, ...).
   if(!preg_match('/^[a-f0-9]{64}$/',$hash)) return null;
-  if(is_link($WEBUI_DATA.'/assets')) return null; /* regularFileDirLinkSafe */
-  $base=realpath($WEBUI_DATA.'/assets'); if($base===false) return null;
+  if(is_link(MAGI_ASSETS_DIR)) return null; /* regularFileDirLinkSafe */
+  $base=realpath(MAGI_ASSETS_DIR); if($base===false) return null;
   foreach(['png','jpg','jpeg','webp','gif'] as $ext){
     $p=$base.'/'.$hash.'.'.$ext; if(is_link($p)) continue; /* regularFileDirLinkSafe */ $real=realpath($p);
     if($real!==false && is_file($real) && dirname($real)===$base) return $real; }
@@ -993,7 +994,7 @@ if($api!==null){
       // LLM Wiki full-text search (operator only: the wiki is MAGI's
       // internal shared knowledge base, incl. secrecy-bound material).
       if(!is_operator()) json_out(['error'=>'Wiki検索・編集は運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */;
-      $wikiDir='/home/muse/codex-coproc/wiki';
+      $wikiDir=MAGI_WIKI_DIR;
       $wikiReal=realpath($wikiDir);
       if($wikiReal===false) json_out(['error'=>'Wikiを利用できません','error_code'=>'wiki_unavailable'],503) /* phpLoginWikiCode */;
       $wikiTruncated=false;
@@ -1902,7 +1903,7 @@ if($api!==null){
         $state=!$up?'down':(isset($busy[$name])?'running':'idle');
         $workers[]=['name'=>$name,'no'=>$i,'port'=>$port,'state'=>$state,'task_id'=>is_operator()?($busy[$name]['id']??null):null,'viewpoint'=>$busy[$name]['viewpoint']??null];
       }
-      $stset=chat_settings(); json_out(['rate'=>$rate,'counts'=>$counts,'running'=>$running,'workers'=>$workers,'spa_version'=>basename(sstr(@readlink('/home/muse/WWW/magi/current'))) /* statusRunningCastSafe */,'claude'=>$claude,'mode'=>$stset['mode'],'input_send_mode'=>$stset['input_send_mode']]);
+      $stset=chat_settings(); json_out(['rate'=>$rate,'counts'=>$counts,'running'=>$running,'workers'=>$workers,'spa_version'=>(magi_spa_version() ?? '') /* statusRunningCastSafe */,'claude'=>$claude,'mode'=>$stset['mode'],'input_send_mode'=>$stset['input_send_mode']]);
     }
     if($api==='tasks'){ if(!is_operator()) json_out(['error'=>'タスク一覧は運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */;
       $limit=min(200,max(1,inum($_GET['limit']??50,50)));
@@ -2229,15 +2230,15 @@ if($api!==null){
           if($aiJson===false||@file_put_contents($jobDir.'/ai.json',$aiJson)!==strlen($aiJson))
             throw new RuntimeException('ai.json write failed');
           movie_status_write($jobDir,['state'=>'ai-planning','progress'=>0,'error'=>'']);
-          $cmd='HOME='.escapeshellarg($jobDir).' nohup /usr/bin/php /home/muse/codex-coproc/magi-movie-ai.php '
+          $cmd='HOME='.escapeshellarg($jobDir).' nohup /usr/bin/php '. MAGI_PHP_DIR . '/magi-movie-ai.php '
             .escapeshellarg($jobDir).' >> '.escapeshellarg($jobDir.'/ai.log').' 2>&1 &';
           exec($cmd,$execOut,$execCode); if($execCode!==0) error_log('magi movie ai exec error stage=launch job='.$jobId); /* movieExecResultLog: a failed launcher start leaves the job in 'ai-planning' forever; the exec result must be checked */
           audit('movie_ai_render','project='.$pid.' job='.$jobId);
         }else{
           $me=is_array($b['movie_edit']??null)?movie_edit_sanitize($b['movie_edit']):$st['movie_edit'];
           movie_status_write($jobDir,['state'=>'bundling','progress'=>0,'error'=>'','cuts'=>count($me['cuts'])]);
-          movie_render_prepare($jobDir,$me,boolval_strict($st['movie_subtitles']??true,true),$WEBUI_DATA.'/assets',$st['movie_subtitle_font']); /* indexMovieSubtitleBoolStrict */
-          $cmd='HOME='.escapeshellarg($jobDir).' nohup /usr/bin/node /home/muse/codex-coproc/remotion/render.mjs '
+          movie_render_prepare($jobDir,$me,boolval_strict($st['movie_subtitles']??true,true),MAGI_ASSETS_DIR,$st['movie_subtitle_font']); /* indexMovieSubtitleBoolStrict */
+          $cmd='HOME='.escapeshellarg($jobDir).' nohup /usr/bin/node '. MAGI_REMOTION_DIR . '/render.mjs '
             .escapeshellarg($jobDir).' >> '.escapeshellarg($jobDir.'/render.log').' 2>&1 &';
           exec($cmd,$execOut,$execCode); if($execCode!==0) error_log('magi movie render exec error stage=launch job='.$jobId); /* movieExecResultLog: a failed launcher start leaves the job in 'bundling' forever; the exec result must be checked */
           audit('movie_render','project='.$pid.' job='.$jobId.' cuts='.count($me['cuts']));
@@ -2717,7 +2718,7 @@ if($api!==null){
       if(asset_library_full($hash)) json_out(['error'=>'アセットを保存できません。アセット上限（2000件）です。古いアセットを削除してください','error_code'=>'cap_reached'],409) /* phpCapCode */;
       $exSt=wdb()->prepare("SELECT substr(name,1,200) FROM assets WHERE hash=?"); /* assetNameRowBounded */ $exSt->execute([$hash]);
       $assetExists=$exSt->fetchColumn(); $exSt->closeCursor();
-      $dir=$WEBUI_DATA.'/assets'; if(!data_subdir_ok($dir)) json_out(['error'=>'アセット保存先を利用できません','error_code'=>'save_failed'],500) /* phpConnectSaveCode */; /* dataSubdirSafe */
+      $dir=MAGI_ASSETS_DIR; if(!data_subdir_ok($dir)) json_out(['error'=>'アセット保存先を利用できません','error_code'=>'save_failed'],500) /* phpConnectSaveCode */; /* dataSubdirSafe */
       $dst=$dir.'/'.$hash.'.'.$ext;
       if(is_link($dst)) @unlink($dst); // assetDstLink
       if(!is_file($dst) || @hash_file('sha256',$dst)!==$hash){
@@ -2764,7 +2765,7 @@ if($api!==null){
       if(asset_library_full($hash)) json_out(['error'=>'アセットをアップロードできません。アセット上限（2000件）です。古いアセットを削除してください','error_code'=>'cap_reached'],409) /* phpCapCode */;
       $exSt=wdb()->prepare("SELECT substr(name,1,200) FROM assets WHERE hash=?"); /* assetNameRowBounded */ $exSt->execute([$hash]);
       $assetExists=$exSt->fetchColumn(); $exSt->closeCursor();
-      $dir=$WEBUI_DATA.'/assets'; if(!data_subdir_ok($dir)) json_out(['error'=>'アップロード先のアセット保存先を利用できません','error_code'=>'save_failed'],500) /* phpConnectSaveCode */; /* dataSubdirSafe */
+      $dir=MAGI_ASSETS_DIR; if(!data_subdir_ok($dir)) json_out(['error'=>'アップロード先のアセット保存先を利用できません','error_code'=>'save_failed'],500) /* phpConnectSaveCode */; /* dataSubdirSafe */
       $dst=$dir.'/'.$hash.'.'.$ext;
       if(is_link($dst)) @unlink($dst); // assetDstLink
       if(!is_file($dst) || @hash_file('sha256',$dst)!==$hash){
@@ -2808,7 +2809,7 @@ if($api!==null){
       $refs=refs_load_file(); $changed=false;
       foreach($refs as $k=>$r) if(is_array($r) && ($r['asset_hash']??'')===$hash){ unset($refs[$k]); $changed=true; }
       if($changed && !refs_save_file($refs)) json_out(['error'=>'アセット削除に伴う参照情報の保存に失敗しました','error_code'=>'save_failed'],500) /* phpConnectSaveCode */;
-      $dh=is_link($WEBUI_DATA.'/assets')?false:@opendir($WEBUI_DATA.'/assets'); // assetDeleteStream deleteDirLinkSafe
+      $dh=is_link(MAGI_ASSETS_DIR)?false:@opendir(MAGI_ASSETS_DIR); // assetDeleteStream deleteDirLinkSafe
       if($dh!==false){ while(($en=readdir($dh))!==false){
           // assetDeleteExtOnly: never unlink unrelated <hash>.* siblings
           if(preg_match('/^'.$hash.'\.(png|jpg|jpeg|webp|gif)$/',$en))
@@ -2901,7 +2902,7 @@ if($api!==null){
       $maskName='reference-mask-'.$digest.'.'.$mask['ext'];
       $distributed=0; $workerDirs=0;
       for($i=1;$i<=9;$i++){
-        $ws="/home/muse/codex-coproc/worker$i/workspace";
+        $ws=MAGI_WORKERS_DIR. "/worker$i/workspace";
         // inpaintWorkspaceReal: symlinked workspace must not redirect copies
         if(is_link($ws)||!is_dir($ws)||realpath($ws)!==$ws) continue;
         $workerDirs++;

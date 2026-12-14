@@ -2,7 +2,7 @@
 // Shared helpers for MAGI final movie output (Remotion).
 // The movie editor is the editor *for* Remotion; editing itself is
 // automated by AI (see magi-movie-ai.php), and the final render is
-// always Remotion (~/codex-coproc/remotion/render.mjs).
+// always Remotion (/usr/local/Auto/magi/remotion/render.mjs).
 declare(strict_types=1);
 
 function movie_transitions(): array {
