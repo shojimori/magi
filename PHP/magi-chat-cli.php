@@ -5,10 +5,11 @@
 // 使い方: php magi-chat-cli.php send [project_id|0]   (stdin = メッセージ本文、省略時は現在のプロジェクト、0は一時チャット)
 //         php magi-chat-cli.php get <chat_id>
 declare(strict_types=1);
-$WEBUI_DB = '/home/muse/codex-coproc/webui-data/webui.sqlite3';
-$WEBUI_DATA = '/home/muse/codex-coproc/webui-data';
-$ORCHESTRATOR = '/home/muse/codex-coproc/magi-chat-orchestrator.php';
-$RATE_STATE = '/home/muse/codex-coproc/rate-limit-state.json';
+require_once __DIR__ . '/paths.php';
+$WEBUI_DB = MAGI_WEBUI_DB;
+$WEBUI_DATA = MAGI_STATE_DIR;
+$ORCHESTRATOR = MAGI_PHP_DIR . '/magi-chat-orchestrator.php';
+$RATE_STATE = MAGI_RATE_LIMIT_STATE;
 
 function out(array $d, int $code = 0): void {
     /* chatCliStrictIds: invalid UTF-8 in stored text must not empty the reply */
@@ -72,7 +73,7 @@ if ($mode === 'send') {
             if (!$st->fetchColumn()) $pid = null;
         }
     }
-    $cfg = @json_decode(bounded_file('/home/muse/codex-coproc/webui-config.json', 65536) ?? '', true); /* chatCliAuxStrict */
+    $cfg = @json_decode(bounded_file(MAGI_CONFIG_FILE, 65536) ?? '', true); /* chatCliAuxStrict */
     $owner = is_array($cfg) && is_string($cfg['username'] ?? null) && $cfg['username'] !== '' && strlen($cfg['username']) <= 128
         ? $cfg['username'] : 'magi';
     $cols = array_column($db->query("PRAGMA table_info(chat)")->fetchAll(PDO::FETCH_ASSOC), 'name');

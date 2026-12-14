@@ -5,8 +5,8 @@ After=network.target docker.service
 [Service]
 Type=simple
 User=muse
-WorkingDirectory=/home/muse/codex-coproc/app
-ExecStart=/usr/bin/php /home/muse/codex-coproc/app/daemon.php
+WorkingDirectory=/usr/local/Auto/magi/PHP/app
+ExecStart=/usr/bin/php /usr/local/Auto/magi/PHP/app/daemon.php
 Restart=always
 RestartSec=3
 

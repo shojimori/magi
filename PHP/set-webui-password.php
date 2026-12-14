@@ -5,7 +5,8 @@ if ($line === false) { fwrite(STDERR, "パスワードを入力してくださ�
 if (strlen($line) >= 4096 && substr($line, -1) !== "\n") { fwrite(STDERR, "パスワードが長すぎます\n"); exit(1); }
 $pw = rtrim($line, "\r\n");
 if ($pw === '') { fwrite(STDERR, "パスワードを入力してください\n"); exit(1); }
-$path = '/home/muse/codex-coproc/webui-config.json';
+require_once __DIR__ . '/paths.php';
+$path = MAGI_CONFIG_FILE;
 if (is_link($path)) { fwrite(STDERR, "設定ファイルが不正です\n"); exit(1); } /* pwdSetterLinkSafe: never read/preserve settings through a planted symlink */
 $raw = @file_get_contents($path, false, null, 0, 65537);
 if ($raw !== false && strlen($raw) > 65536) { fwrite(STDERR, "設定ファイルが大きすぎます\n"); exit(1); }
