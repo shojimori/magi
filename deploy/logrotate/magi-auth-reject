@@ -1,0 +1,15 @@
+# Installed as /etc/logrotate.d/magi-auth-reject.
+/var/log/magi-auth-reject.log
+{
+	rotate 8
+	weekly
+	maxsize 10M
+	missingok
+	notifempty
+	compress
+	delaycompress
+	sharedscripts
+	postrotate
+		/usr/lib/rsyslog/rsyslog-rotate
+	endscript
+}
