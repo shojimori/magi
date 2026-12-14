@@ -1582,6 +1582,20 @@ class Daemon extends Common
         return $count;
     }
 
+    public function loadClientSecret()
+    {
+        /* daemonClientSecretLoadLog: the client-face secret is re-read on every write-path handshake, mirroring the worker token guards in connectWorker (no symlink, bounded read, token charset); any failure makes the secret unavailable and the handshake fails closed. The value itself is never logged. */
+        $raw = is_link(self::client_secret_path) ? false : @file_get_contents(self::client_secret_path, false, null, 0, 8193);
+        if ($raw === false || strlen($raw) > 8192) {
+            return null;
+        }
+        $secret = trim($raw);
+        if (!preg_match('#^[A-Za-z0-9._~+/=:-]{1,4096}$#', $secret)) {
+            return null;
+        }
+        return $secret;
+    }
+
     public function acceptClient()
     {
         $sock = @stream_socket_accept($this->server, 0);
@@ -1680,6 +1694,26 @@ class Daemon extends Common
             $hchkHostCount = preg_match_all('/^Host:/mi', $hchkHead, $hchkDm);
             if ($hchkHostCount > 1) {
                 $hchkFire('host_dup', 'client handshake rejected: duplicate Host headers count=' . $hchkHostCount . ' (' . __LINE__ . ')'); /* daemonClientHandshakeHostDupLog: duplicate Host headers were accepted with no trace; the value is never read, so the ambiguity stayed invisible */
+            }
+            /* daemonClientSecretLog: every write-capable client path (anything but the readonly /notify feed) must present the shared client secret in the X-Magi-Client-Secret handshake header, compared in constant time. A missing or mismatched secret, or an unloadable secret file, rejects the handshake before the 101 response. Every secret rejection is also logged on its own line with the peer and the reason kind (unavailable / missing / mismatch); the presented value is never logged. The /notify feed stays secret-free: it is readonly (its messages are dropped) and reaches the daemon only through the session-checked proxy, so requiring the secret there would add no write protection. */
+            $hchkPath = '';
+            if (preg_match('/^[A-Za-z]+ (\/[^ ]*)/', $hchkHead, $hchkPm)) {
+                $hchkPath = $hchkPm[1];
+            }
+            if (strpos($hchkPath, '/notify') !== 0) {
+                $peer = stream_socket_get_name($c['sock'], true);
+                $peer = $peer === false ? 'unknown' : $peer;
+                $expectedSecret = $this->loadClientSecret();
+                if ($expectedSecret === null) {
+                    $hchkFire('client_secret', 'client handshake rejected: client secret unavailable (' . __LINE__ . ')');
+                    $this->logger->debug('client secret rejected reason=unavailable peer=' . $peer . ' path=' . $hchkVal($hchkPath) . ' (' . __LINE__ . ')');
+                } elseif (!preg_match('/^X-Magi-Client-Secret:[ \t]*(.*)$/mi', $hchkHead, $hchkSm)) {
+                    $hchkFire('client_secret', 'client handshake rejected: missing client secret header (' . __LINE__ . ')');
+                    $this->logger->debug('client secret rejected reason=missing peer=' . $peer . ' path=' . $hchkVal($hchkPath) . ' (' . __LINE__ . ')');
+                } elseif (!hash_equals($expectedSecret, trim($hchkSm[1]))) {
+                    $hchkFire('client_secret', 'client handshake rejected: client secret mismatch (' . __LINE__ . ')');
+                    $this->logger->debug('client secret rejected reason=mismatch peer=' . $peer . ' path=' . $hchkVal($hchkPath) . ' (' . __LINE__ . ')');
+                }
             }
             if ($hchkViol !== []) {
                 $this->logger->debug('client handshake rejected reasons=' . implode(',', $hchkViol) . ' (' . __LINE__ . ')'); /* daemonClientHandshakeRejectLog: any opening-handshake violation now drops the connection before the 101 response is sent; the per-reason traces above remain first-occurrence, this line fires on every rejection and names every reason that fired for this connection */

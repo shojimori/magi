@@ -18,6 +18,8 @@ define('MAGI_WIKI_DIR', MAGI_ROOT . '/wiki');
 // データ・設定（工程5: /var/magi・/etc/magi）
 define('MAGI_QUEUE_DB', '/var/magi/db/queue/queue.sqlite3');
 define('MAGI_CONFIG_FILE', '/etc/magi/webui-config.json');
+// デーモンのクライアントWS（4510）書き込み面の接続シークレット（固定の秘密として /etc/magi に置く）。
+define('MAGI_CLIENT_SECRET', '/etc/magi/client-secret');
 define('MAGI_RATE_LIMIT_CONFIG', '/etc/magi/rate-limit-config.json');
 define('MAGI_RATE_LIMIT_STATE', '/var/magi/state/rate-limit-state.json');
 define('MAGI_STATE_DIR', '/var/magi/state/webui');

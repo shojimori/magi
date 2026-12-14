@@ -42,6 +42,18 @@ if ($h && (is_link($path) || !is_file($path))) { fclose($h); return false; } ret
 function boolval_strict($v, bool $d = true): bool { if (is_bool($v)) return $v; if (is_numeric($v)) { $f = (float)$v; return is_finite($f) ? $f != 0.0 : $d; } /* orchBoolFiniteSafe: '1e999' must not read as true */ if (is_string($v)) { $t = strtolower(trim($v)); if (in_array($t, ['true','1','on','yes'], true)) return true; if (in_array($t, ['false','0','off','no',''], true)) return false; } return $d; }
 function logmsg(string $m): void { echo date('Y-m-d H:i:s'), ' ', $m, PHP_EOL;}
 
+// Shared secret for the daemon client face (4510 write paths). Read fresh on
+// every attempt with the same guards the daemon applies (no symlink, bounded
+// read, token charset); null when unavailable, and the caller then fails the
+// attempt instead of connecting without it. The value is never logged.
+function daemon_client_secret(): ?string {
+  $p = MAGI_CLIENT_SECRET;
+  $raw = is_link($p) ? false : @file_get_contents($p, false, null, 0, 8193);
+  if ($raw === false || strlen($raw) > 8192) return null;
+  $v = trim($raw);
+  return preg_match('#^[A-Za-z0-9._~+/=:-]{1,4096}$#', $v) ? $v : null;
+}
+
 // Minimal WS client to daemon 127.0.0.1:4510 (localhost only).
 function daemon_enqueue_once(string $prompt, int $priority = 5): ?int {
 $GLOBALS['orchEnqueueFailStage'] = 'connect'; /* orchEnqueueFailStageLog: record the stage that failed most recently so the retry wrapper can report it when every attempt fails */
@@ -50,12 +62,14 @@ $s = @stream_socket_client('tcp://127.0.0.1:4510', $e, $es, 5);
 if (!$s) { logmsg('daemon enqueue connect failed errno=' . $e . ' errstr=' . $es); /* orchEnqueueConnectErrnoLog: the connect errno/errstr were discarded and only stage=connect reached the retry-exhaustion log, so a refused connection was indistinguishable from a timeout */ return -1; }
 stream_set_timeout($s, 15);
 $key = base64_encode(random_bytes(16));
+$clientSecret = daemon_client_secret();
+if ($clientSecret === null) { logmsg('daemon enqueue client secret unavailable'); $GLOBALS['orchEnqueueFailStage'] = 'client_secret'; /* orchEnqueueClientSecretLog: without a readable client secret the attempt fails before the handshake is written; connecting anyway would be rejected by the daemon and would hide a broken secret file behind a generic handshake failure */ fclose($s); return -1; }
 $writeAll = function (string $bytes) use ($s): bool { // orchWsSafe: partial fwrite must not truncate
   $off = 0; $n = strlen($bytes);
   while ($off < $n) { $w = @fwrite($s, substr($bytes, $off)); if ($w === false || $w === 0) return false; $off += $w; }
   return true; };
 $GLOBALS['orchEnqueueFailStage'] = 'handshake_write'; /* orchEnqueueFailStageLog */
-$reqHead = "GET / HTTP/1.1\r\nHost: 127.0.0.1:4510\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n";
+$reqHead = "GET / HTTP/1.1\r\nHost: 127.0.0.1:4510\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nX-Magi-Client-Secret: $clientSecret\r\n\r\n";
 /* orchEnqueueStartLineLog (request side): the handshake request head is one fixed literal whose start-line elements (method, request target, HTTP version) and header elements (Host, Upgrade, Connection, Sec-WebSocket-Version) were never re-checked after construction, and the Sec-WebSocket-Key was never checked to be the base64 encoding of a 16-byte nonce even though the expected Sec-WebSocket-Accept is derived from it; the Host value also duplicates the connect target as a separate literal, so a one-sided edit of any element would be sent with no trace. Tracing only (first occurrence per reason within this process): the bytes written are exactly the bytes constructed; the key value itself is never logged. */
 $rqFire = function (string $rqReason, string $rqMsg): void {
     if (!isset($GLOBALS['orchEnqueueRequestSeen'][$rqReason])) {

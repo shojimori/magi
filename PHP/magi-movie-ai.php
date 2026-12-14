@@ -30,11 +30,14 @@ function daemon_enqueue(string $prompt, int $priority = 5): ?int {
   if (!$s) { $GLOBALS['movieAiEnqueueStage'] = 'connect'; /* movieAiEnqueueStageRecord */ return null; }
   stream_set_timeout($s, 5);
   $key = base64_encode(random_bytes(16));
+  $csRaw = is_link(MAGI_CLIENT_SECRET) ? false : @file_get_contents(MAGI_CLIENT_SECRET, false, null, 0, 8193);
+  $clientSecret = ($csRaw === false || strlen($csRaw) > 8192) ? '' : trim($csRaw);
+  if (!preg_match('#^[A-Za-z0-9._~+/=:-]{1,4096}$#', $clientSecret)) { fclose($s); $GLOBALS['movieAiEnqueueStage'] = 'client_secret'; /* movieAiEnqueueStageRecord: an unreadable or malformed client secret fails the attempt before the handshake; the value is never logged */ return null; }
   $writeAll = function (string $bytes) use ($s): bool { // movieAiWsSafe: partial fwrite must not truncate
     $off = 0; $n = strlen($bytes);
     while ($off < $n) { $w = @fwrite($s, substr($bytes, $off)); if ($w === false || $w === 0) return false; $off += $w; }
     return true; };
-  if (!$writeAll("GET / HTTP/1.1\r\nHost: 127.0.0.1:4510\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n")) { fclose($s); $GLOBALS['movieAiEnqueueStage'] = 'handshake_write'; /* movieAiEnqueueStageRecord */ return null; }
+  if (!$writeAll("GET / HTTP/1.1\r\nHost: 127.0.0.1:4510\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nX-Magi-Client-Secret: $clientSecret\r\n\r\n")) { fclose($s); $GLOBALS['movieAiEnqueueStage'] = 'handshake_write'; /* movieAiEnqueueStageRecord */ return null; }
   $buf = '';
   while (strpos($buf, "\r\n\r\n") === false) { if (strlen($buf) > 65536) break; $c = fread($s, 4096); if ($c === '' || $c === false) break; $buf .= $c; }
   if (!preg_match('#^HTTP/1\.[01] 101\b#', $buf)) { fclose($s); $GLOBALS['movieAiEnqueueStage'] = 'handshake_response'; /* movieAiEnqueueStageRecord */ return null; } // movieAiWsSafe
