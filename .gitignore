@@ -16,3 +16,4 @@ auth.json
 *.key
 *.pem
 .env
+tts/lib/

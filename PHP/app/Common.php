@@ -1,10 +1,12 @@
 <?php
 
+require_once dirname(__DIR__) . '/paths.php';
+
 class Common
 {
-    public const base_dir = '/home/muse/codex-coproc';
+    public const base_dir = MAGI_WORKERS_DIR;
     public const client_port = 4510;
-    public const db_path = '/home/muse/codex-coproc/queue.sqlite3';
+    public const db_path = MAGI_QUEUE_DB;
     public const finish_completed = 'completed';
     public const finish_daemon_restart = 'daemon_restart';
     public const finish_empty_result = 'empty_result';
@@ -15,14 +17,14 @@ class Common
     public const finish_worker_disconnected = 'worker_disconnected';
     public const max_attempts_default = 3;
     public const rate_limit_check_interval_sec = 300;
-    public const rate_limit_config_path = '/home/muse/codex-coproc/rate-limit-config.json';
+    public const rate_limit_config_path = MAGI_RATE_LIMIT_CONFIG;
     public const rate_limit_report_start_used_percent_default = 90;
     public const rate_limit_report_step_percent_default = 1;
     public const rate_limit_resume_credits_balance_default = 12000;
-    public const rate_limit_state_path = '/home/muse/codex-coproc/rate-limit-state.json';
+    public const rate_limit_state_path = MAGI_RATE_LIMIT_STATE;
     public const rate_limit_threshold_credits_balance_default = 10000;
     public const retry_backoff_base_sec = 10;
-    public const schema_path = '/home/muse/codex-coproc/app/schema.sql';
+    public const schema_path = MAGI_PHP_DIR . '/app/schema.sql';
     public const slack_channel_id = 'C0CRZDH74PL';
     public const slack_token_path = '/home/muse/.slack-bot-token';
     public const status_done = 'done';

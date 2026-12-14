@@ -300,6 +300,7 @@ function sched_execute(PDO $db,array $r,string $dataDir,string $orchestrator,str
   $cmd='nohup php '.escapeshellarg($orchestrator).' '.$chatId.' >> '
     .escapeshellarg($logPath).' 2>&1 &';
   exec($cmd,$execOut,$execCode); if($execCode!==0) error_log('magi sched launch error stage=orchestrator chat='.$chatId); /* schedLaunchExecLog: a failed orchestrator launch leaves the scheduled chat in 'pending' forever; the launch result must be checked */
+  if($execCode===0) error_log('magi sched launch ok schedule='.(int)(sched_int($r['id']??null)??0).' chat='.$chatId); /* schedLaunchLinkLog: a successful launch left no record tying the schedule to the chat it created (the schedules row keeps only last_chat_id, and the chat row carries no schedule reference), so when the orchestrator later logged an enqueue or wait failure for that chat, nothing in any log named the schedule that had fired it; the launch-time link is now traced. The outcome itself still never propagates back into last_status -- that stays launch-time only, as inventoried in round 215 */
   return ['AI指示を投入 (chat '.$chatId.')',$chatId,0];
 }
 function sched_row_out(array $r): array {
