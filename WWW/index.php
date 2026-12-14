@@ -3627,6 +3627,15 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 #histbtn:hover{background:rgba(148,163,184,.18)}
 #histbtn svg{width:20px;height:20px;display:block}
 #genhistbackdrop{position:fixed;inset:0;background:rgba(2,6,23,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);z-index:44}
+#diagbackdrop{position:fixed;inset:0;background:rgba(2,6,23,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);z-index:44}
+#diag{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:45;width:min(720px,96vw);max-height:92dvh;overflow:auto;padding:18px;border-radius:var(--r-xl,16px);box-shadow:var(--shadow-lg,0 24px 60px rgba(0,0,0,.45))}
+#diag h3{margin:0 40px 10px 0;font-size:calc(17px * var(--magi-font-scale,1))}
+.diagsec{font-weight:bold;margin:12px 0 6px}
+.diagrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+.diagitem{display:flex;gap:8px;align-items:center;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;padding:4px 6px;border-radius:8px;background:rgba(148,163,184,.10);margin-bottom:4px;word-break:break-all}
+#diagbar{display:flex;gap:10px;align-items:center;padding:2px 2px 4px}
+#diagmode{color:#f59e0b;font-size:12px}
+#diag_stats{font-size:12px;opacity:.75;margin-top:8px}
 #genhist{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:45;width:min(820px,96vw);max-height:92dvh;overflow:auto;padding:18px;border-radius:var(--r-xl,16px);box-shadow:var(--shadow-lg,0 24px 60px rgba(0,0,0,.45))}
 #genhist h3{margin:0 40px 10px 0;font-size:calc(17px * var(--magi-font-scale,1))}
 .ghfilter{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
@@ -3721,7 +3730,7 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <div class="card chathistory"><div id="chatlog"></div></div>
 <div class="card chatcompose"><div id="chatresize" role="separator" aria-orientation="horizontal" aria-label="入力欄の高さ" title="ドラッグで入力欄の高さ変更" tabindex="0"></div><div id="plusmenu" style="display:none"><button type="button" onclick="pickFile('file')">📄 ファイルをアップロード</button><button type="button" onclick="pickFile('image')">🖼 画像をアップロード</button></div><div id="attachments"></div><div id="voicestatus" role="status" aria-live="polite"></div><input type="file" id="fileinput" style="display:none" multiple><input type="file" id="imageinput" accept="image/*" style="display:none" multiple><div class="chatinput"><button class="iconbtn" type="button" aria-label="追加" title="追加" onclick="togglePlusMenu(event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button><textarea id="chatmsg" rows="1" onkeydown="chatKeydown(event)" oninput="autoChatHeight()"></textarea><button class="iconbtn" id="micbtn" type="button" aria-label="音声入力" title="音声入力" aria-pressed="false" onclick="toggleVoice()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg></button><button id="sendbtn" type="button" onclick="sendChatClick()" aria-label="送信" title="送信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div></div>
 </div>
-<aside id="console"><div id="rightresize" class="panelresize" role="separator" aria-orientation="vertical" aria-label="右コンソールの幅" title="ドラッグで右コンソールの幅変更（ダブルクリックで初期幅）" tabindex="0" aria-valuemin="200" aria-valuemax="680"></div><div id="status"></div><div id="mentions"></div><div id="consolelog"></div></aside>
+<aside id="console"><div id="rightresize" class="panelresize" role="separator" aria-orientation="vertical" aria-label="右コンソールの幅" title="ドラッグで右コンソールの幅変更（ダブルクリックで初期幅）" tabindex="0" aria-valuemin="200" aria-valuemax="680"></div><div id="status"></div><div id="mentions"></div><div id="diagbar"><button type="button" id="diagbtn" onclick="openDiag()">診断</button><span id="diagmode" style="display:none">調査中 <span id="diagmodeleft"></span><button type="button" onclick="stopDiagInvestigation()">停止</button></span></div><div id="consolelog"></div></aside>
 </div></main>
 <div id="settingsbackdrop" style="display:none" onclick="closeSettings()"></div>
 <div id="settings" class="card" role="dialog" aria-modal="true" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeSettings()">×</button>
@@ -3906,7 +3915,7 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <button type="button" onclick="ghPreset(0)">全期間</button>
 <span id="genhist_count"></span>
 </div>
-<div id="genhist_body"></div></div><div id="consumptionbackdrop" style="display:none" onclick="closeConsumption()"></div><div id="consumption" class="card" role="dialog" aria-modal="true" aria-label="消費グラフ" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeConsumption()">×</button><h3>消費</h3><div class="consranges"><button type="button" data-range="24h" onclick="setConsumptionRange('24h')">24時間</button><button type="button" data-range="7d" onclick="setConsumptionRange('7d')">7日</button><button type="button" data-range="30d" onclick="setConsumptionRange('30d')">30日</button><button type="button" onclick="loadConsumption()">↻</button></div><div id="cons_summary" class="conssummary"></div><div class="conschart"><canvas id="cons_chart_tasks"></canvas></div><div class="conschart"><canvas id="cons_chart_credits"></canvas></div><div class="conschart"><canvas id="cons_chart_chars"></canvas></div><div id="cons_models" class="conssummary"></div><div id="cons_msg"></div></div>
+<div id="genhist_body"></div></div><div id="diagbackdrop" style="display:none" onclick="closeDiag()"></div><div id="diag" class="card" role="dialog" aria-modal="true" aria-label="診断" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeDiag()">×</button><h3>診断</h3><div class="diagsec">端末内</div><div id="diag_local"></div><div class="diagrow"><button type="button" onclick="diagSendSelected()">選択を送信</button><button type="button" onclick="diagClearLocal()">端末内を消去</button><button type="button" id="diag_inv_btn" onclick="startDiagInvestigation()">調査モード開始（10分）</button></div><div class="diagsec">サーバ保存</div><div id="diag_remote"></div><div class="diagrow"><button type="button" onclick="diagRequestStored()">再読込</button><button type="button" onclick="diagClearRemote()">サーバ側を全削除</button></div><div id="diag_stats"></div></div><div id="consumptionbackdrop" style="display:none" onclick="closeConsumption()"></div><div id="consumption" class="card" role="dialog" aria-modal="true" aria-label="消費グラフ" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeConsumption()">×</button><h3>消費</h3><div class="consranges"><button type="button" data-range="24h" onclick="setConsumptionRange('24h')">24時間</button><button type="button" data-range="7d" onclick="setConsumptionRange('7d')">7日</button><button type="button" data-range="30d" onclick="setConsumptionRange('30d')">30日</button><button type="button" onclick="loadConsumption()">↻</button></div><div id="cons_summary" class="conssummary"></div><div class="conschart"><canvas id="cons_chart_tasks"></canvas></div><div class="conschart"><canvas id="cons_chart_credits"></canvas></div><div class="conschart"><canvas id="cons_chart_chars"></canvas></div><div id="cons_models" class="conssummary"></div><div id="cons_msg"></div></div>
 <div id="schedulerbackdrop" style="display:none" onclick="closeScheduler()"></div><div id="scheduler" class="card" role="dialog" aria-modal="true" aria-label="スケジューラ" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeScheduler()">×</button><h3>スケジューラ</h3>
 <div class="schedform">
 <label>名前<input type="text" id="sched_name" maxlength="80" placeholder="例: 朝の確認"></label>
@@ -4042,7 +4051,7 @@ function checkSpaVersion(v){if(typeof v!=='string'||!v||!SPA_VERSION||v===SPA_VE
  clog('spa version '+SPA_VERSION+' -> '+v);requestReload();return true;}
 let panelState={desktop:{left:true,right:true},compact:{left:false,right:false}};
 try{const _ps=JSON.parse(lsGet('magi.ui.panels.v1')||'null');
- if(_ps&&typeof _ps==='object')for(const m of['desktop','compact'])if(_ps[m])for(const k of['left','right'])if(typeof _ps[m][k]==='boolean')panelState[m][k]=_ps[m][k];}catch(e){if(e&&e.name==='SyntaxError'){try{lsDropCorrupt('magi.ui.panels.v1');}catch(_){} try{clog('panel state load storage-error'+errReason({error:'key=magi.ui.panels.v1: '+(typeof e.message==='string'?e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('panel state load storage-error'+errReason(e));}catch(_){}}} /* jsPanelStateReason */
+ if(_ps&&typeof _ps==='object')for(const m of['desktop','compact'])if(_ps[m])for(const k of['left','right'])if(typeof _ps[m][k]==='boolean')panelState[m][k]=_ps[m][k];}catch(e){reportDiagnostic({code:'STORAGE_PARSE_FAILED',site:'LOCAL_STORAGE',stage:'LOAD',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'LS_PANELS_01'});if(e&&e.name==='SyntaxError'){try{lsDropCorrupt('magi.ui.panels.v1');}catch(_){} try{clog('panel state load storage-error'+errReason({error:'key=magi.ui.panels.v1: '+(typeof e.message==='string'?e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('panel state load storage-error'+errReason(e));}catch(_){}}} /* jsPanelStateReason */
 function panelMode(){return innerWidth<=900?'compact':'desktop';}
 function applyPanels(){const st=panelState[panelMode()];
  document.body.classList.toggle('left-closed',!st.left);
@@ -4059,7 +4068,7 @@ function togglePanel(side){setPanel(side,!panelState[panelMode()][side]);applyPa
 let panelWidths={left:0,right:0};
 try{const _pw=JSON.parse(lsGet('magi.ui.panelWidths.v1')||'null');
  if(_pw&&typeof _pw==='object'){if(Number.isInteger(_pw.left)&&_pw.left>=140&&_pw.left<=520)panelWidths.left=_pw.left;
-  if(Number.isInteger(_pw.right)&&_pw.right>=200&&_pw.right<=680)panelWidths.right=_pw.right;}}catch(e){if(e&&e.name==='SyntaxError'){try{lsDropCorrupt('magi.ui.panelWidths.v1');}catch(_){} try{clog('panel widths load storage-error'+errReason({error:'key=magi.ui.panelWidths.v1: '+(typeof e.message==='string'?e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('panel widths load storage-error'+errReason(e));}catch(_){}}} /* jsPanelStateReason */
+  if(Number.isInteger(_pw.right)&&_pw.right>=200&&_pw.right<=680)panelWidths.right=_pw.right;}}catch(e){reportDiagnostic({code:'STORAGE_PARSE_FAILED',site:'LOCAL_STORAGE',stage:'LOAD',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'LS_WIDTHS_01'});if(e&&e.name==='SyntaxError'){try{lsDropCorrupt('magi.ui.panelWidths.v1');}catch(_){} try{clog('panel widths load storage-error'+errReason({error:'key=magi.ui.panelWidths.v1: '+(typeof e.message==='string'?e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('panel widths load storage-error'+errReason(e));}catch(_){}}} /* jsPanelStateReason */
 function panelWidthLimits(side){return side==='left'?[140,520]:[200,680];}
 let panelWidthPriority='left';
 function clampPanelWidth(side,w){const [mn,mx]=panelWidthLimits(side);
@@ -4565,6 +4574,158 @@ function errReason(e,_d){ /* jsErrReason2 jsErrReasonCause: failed without reaso
   if(!m&&typeof e.name==='string'&&e.name&&e.name!=='Error')m=e.name; if(e.cause&&_d<3){const _c=errReason(e.cause,_d+1).slice(2);if(_c&&_c.indexOf('理由不明')!==0)m=(m?m+' / cause: ':'cause: ')+_c;} /* jsErrReasonCause */ if(typeof e.error_code==='string'&&/^[a-z0-9_]{1,64}$/.test(e.error_code))m=(m?m+' ':'')+'['+e.error_code+']'; /* jsErrReasonCode */ if(typeof e.error_class==='string'&&/^[A-Za-z_\\\\][A-Za-z0-9_\\\\]*$/.test(e.error_class))m=(m?m+' ':'')+'('+e.error_class+')'; /* jsErrReasonClass */ if(Number.isInteger(e.status)&&e.status>=100&&e.status<=599)m=(m?m+' ':'')+'(HTTP '+e.status+')';}
  return ': '+(m?m.replace(/[\r\n]+/g,' ').slice(0,500):'理由不明（詳細なし）');} /* jsErrReason2 */
 function dataHead(v){if(typeof v!=='string')return '';const t=v.replace(/[\x00-\x1F\x7F]+/g,' ').slice(0,40);return t?' head="'+t+'"':'';} /* jsDataHead: short sanitized prefix of unparseable data identifies its source without dumping content */
+/* clientDiagModule:start — client_diag (structured diagnostics, Phase 1).
+   Separate from clog(): only allowlisted enum values ever leave the device.
+   No free text, no input fragments, no stack traces. Auto-send is OFF;
+   records stay in an in-memory terminal buffer (max 10, 15 min) until the
+   user sends them manually, or while the 10-minute investigation mode runs.
+   This module must never call clog()/console.* and must never throw. */
+function diagEnums(){return{codes:['JSON_PARSE_FAILED','STORAGE_PARSE_FAILED','WS_FRAME_INVALID','WS_CONNECT_FAILED','API_RESPONSE_INVALID','UNKNOWN_ERROR'],sites:['WS_MESSAGE','LOCAL_STORAGE','CHAT_VIEWPOINTS','CHAT_IMAGES','API_FETCH','WS_CONNECT'],stages:['PARSE_EVENT','PARSE_FIELD','FRAME_CHECK','LOAD','CONNECT','RESPONSE','RENDER','SEND','UNKNOWN'],reasons:['SYNTAX_ERROR','NON_STRING_FRAME','NON_OBJECT_FRAME','NETWORK_ERROR','HTTP_ERROR','TIMEOUT','UNKNOWN'],buckets:['LT_256B','256B_TO_1K','1K_TO_4K','4K_TO_16K','16K_TO_64K','GT_64K'],trail:['WS_CONNECT','WS_MESSAGE','API_RESPONSE','STORAGE_LOAD','STORAGE_SAVE','RENDER','CHAT_SEND','PARSE']};}
+function diagState(){return window.__magiDiag||(window.__magiDiag={buf:[],agg:{},trail:[],rate:{last:0,min:[],hour:[]},stats:{invalid:0,rate:0,wsdrop:0,agg:0,sent:0,acked:0},failStreak:0,disabled:false,modeUntil:0,modeTimer:null,seq:0,pending:{},remote:null});}
+function diagSizeBucket(n){return n<256?'LT_256B':n<1024?'256B_TO_1K':n<4096?'1K_TO_4K':n<16384?'4K_TO_16K':n<65536?'16K_TO_64K':'GT_64K';}
+function diagTrailPush(code){const s=diagState();if(s.trail[s.trail.length-1]!==code){s.trail.push(code);if(s.trail.length>16)s.trail.splice(0,s.trail.length-16);}}
+function diagOffsetFromError(e){try{if(!e||typeof e.message!=='string')return null;const m=/position (\d+)/.exec(e.message);if(!m)return null;const n=parseInt(m[1],10);return(Number.isInteger(n)&&n>=0&&n<=100000000)?n:null;}catch(_){return null;}}
+function reportDiagnostic(inp){
+ try{
+  const s=diagState();if(s.disabled)return;
+  if(!inp||typeof inp!=='object'){s.stats.invalid++;return;}
+  const E=diagEnums();
+  const code=inp.code,site=inp.site,stage=(typeof inp.stage==='string'&&inp.stage)?inp.stage:'UNKNOWN',reason=(typeof inp.reason==='string'&&inp.reason)?inp.reason:'UNKNOWN';
+  if(E.codes.indexOf(code)<0||E.sites.indexOf(site)<0||E.stages.indexOf(stage)<0||E.reasons.indexOf(reason)<0){s.stats.invalid++;return;}
+  const siteId=inp.siteId;
+  if(typeof siteId!=='string'||!/^[A-Z][A-Z0-9_]{0,31}$/.test(siteId)){s.stats.invalid++;return;}
+  let sizeBucket=null;
+  if(typeof inp.sizeBucket==='string'&&E.buckets.indexOf(inp.sizeBucket)>=0)sizeBucket=inp.sizeBucket;
+  else if(typeof inp.size==='number'&&Number.isFinite(inp.size)&&inp.size>=0)sizeBucket=diagSizeBucket(Math.floor(inp.size));
+  let offset=null;
+  if(Number.isInteger(inp.offset)&&inp.offset>=0&&inp.offset<=100000000)offset=inp.offset;
+  diagTrailPush(stage==='PARSE_EVENT'||stage==='PARSE_FIELD'?'PARSE':site==='WS_MESSAGE'?'WS_MESSAGE':site==='LOCAL_STORAGE'?'STORAGE_LOAD':site==='API_FETCH'?'API_RESPONSE':'RENDER');
+  const now=Date.now();
+  const key=code+'|'+site+'|'+reason+'|'+siteId;
+  const agg=s.agg[key];
+  if(agg&&now-agg.win<60000){agg.count=Math.min(9999,agg.count+1);agg.rec.count=agg.count;if(offset!==null)agg.rec.offset=offset;s.stats.agg++;return;}
+  if(agg){diagFlushAgg(key);delete s.agg[key];}
+  const rec={code:code,site:site,stage:stage,reason:reason,siteId:siteId,count:1,ts:now};
+  if(sizeBucket)rec.sizeBucket=sizeBucket;
+  if(offset!==null)rec.offset=offset;
+  if(Object.keys(s.agg).length<32)s.agg[key]={win:now,count:1,rec:rec};
+  s.buf=s.buf.filter(function(r){return now-r.ts<=900000;});
+  s.buf.push(rec);
+  if(s.buf.length>10)s.buf.splice(0,s.buf.length-10);
+  if(now<s.modeUntil)diagTrySend(rec,false);
+ }catch(_){try{diagState().disabled=true;}catch(__){}}
+}
+function diagFlushAgg(key){
+ const s=diagState();const agg=s.agg[key];if(!agg)return;
+ if(Date.now()<s.modeUntil){if(diagTrySend(agg.rec,false)){const i=s.buf.indexOf(agg.rec);if(i>=0)s.buf.splice(i,1);}}
+}
+function diagTrySend(rec,manual){
+ const s=diagState();
+ if(s.disabled)return false;
+ const now=Date.now();
+ s.rate.min=s.rate.min.filter(function(t){return now-t<60000;});
+ s.rate.hour=s.rate.hour.filter(function(t){return now-t<3600000;});
+ if(now-s.rate.last<1000||s.rate.min.length>=10||s.rate.hour.length>=60){s.stats.rate++;return false;}
+ if(typeof ws==='undefined'||!ws||ws.readyState!==1||ws.bufferedAmount>0){s.stats.wsdrop++;return false;}
+ const payload={type:'client_diag',v:1,code:rec.code,site:rec.site,stage:rec.stage,reason:rec.reason,siteId:rec.siteId};
+ if(rec.sizeBucket)payload.sizeBucket=rec.sizeBucket;
+ if(Number.isInteger(rec.offset))payload.offset=rec.offset;
+ if(rec.count>1)payload.count=Math.min(9999,rec.count);
+ const tr=s.trail.slice(-8);if(tr.length)payload.trail=tr;
+ payload.build=SPA_VERSION;payload.manual=!!manual;payload.seq=++s.seq;
+ let text=null;
+ try{text=JSON.stringify(payload);}catch(_){s.disabled=true;return false;}
+ if(text.length>512){delete payload.offset;try{text=JSON.stringify(payload);}catch(_){s.disabled=true;return false;}}
+ if(text.length>512){s.stats.invalid++;return false;}
+ s.rate.last=now;s.rate.min.push(now);s.rate.hour.push(now);
+ try{ws.send(text);}catch(_){s.failStreak++;if(s.failStreak>=3)s.disabled=true;return false;}
+ s.failStreak=0;s.stats.sent++;s.pending[payload.seq]=rec;
+ return true;
+}
+function diagOnEvent(j){
+ try{
+  const s=diagState();
+  if(j.event==='client_diag.ack'){
+   const rec=(typeof j.seq==='number')?s.pending[j.seq]:null;
+   if(typeof j.seq==='number')delete s.pending[j.seq];
+   if(!rec)return;
+   if(j.stored===true){const i=s.buf.indexOf(rec);if(i>=0)s.buf.splice(i,1);s.stats.acked++;}
+   else if(j.why==='schema'){const i2=s.buf.indexOf(rec);if(i2>=0)s.buf.splice(i2,1);s.stats.invalid++;}
+   diagRenderLocal();
+   return;
+  }
+  if(j.event==='client_diag.stored'){s.remote=j;diagRenderStored();return;}
+  if(j.event==='client_diag.cleared'){if(j.remaining===0){s.remote=null;diagRenderStored();diagRequestStored();}return;}
+  if(j.event==='client_diag.mode'){
+   if(j.active===true){const sec=(typeof j.expires_in==='number'&&j.expires_in>0)?Math.min(j.expires_in,600):600;s.modeUntil=Date.now()+sec*1000;}
+   else s.modeUntil=0;
+   diagModeUi();
+   return;
+  }
+ }catch(_){}
+}
+function diagModeUi(){
+ const s=diagState();
+ const bar=document.getElementById('diagmode'),left=document.getElementById('diagmodeleft');
+ if(s.modeTimer){clearInterval(s.modeTimer);s.modeTimer=null;}
+ if(Date.now()<s.modeUntil){
+  if(bar)bar.style.display='';
+  const tick=function(){const rem=Math.max(0,Math.round((s.modeUntil-Date.now())/1000));if(left)left.textContent=Math.floor(rem/60)+':'+('0'+(rem%60)).slice(-2);if(rem<=0){s.modeUntil=0;diagModeUi();}};
+  tick();s.modeTimer=setInterval(tick,1000);
+ }else{
+  if(bar)bar.style.display='none';
+ }
+ const btn=document.getElementById('diag_inv_btn');
+ if(btn)btn.textContent=(Date.now()<s.modeUntil)?'調査モード（有効中）':'調査モード開始（10分）';
+}
+function startDiagInvestigation(){
+ const s=diagState();if(s.disabled)return;
+ if(Date.now()<s.modeUntil)return;
+ if(typeof ws==='undefined'||!ws||ws.readyState!==1)return;
+ try{ws.send(JSON.stringify({type:'client_diag_mode',action:'start'}));}catch(_){}
+}
+function stopDiagInvestigation(){
+ const s=diagState();const was=s.modeUntil>0;s.modeUntil=0;diagModeUi();
+ if(was){try{if(typeof ws!=='undefined'&&ws&&ws.readyState===1)ws.send(JSON.stringify({type:'client_diag_mode',action:'stop'}));}catch(_){}}
+}
+function diagOnWsDown(){const s=diagState();if(s.modeUntil){s.modeUntil=0;diagModeUi();}}
+document.addEventListener('visibilitychange',function(){try{if(document.hidden)stopDiagInvestigation();}catch(_){}});
+window.addEventListener('pagehide',function(){try{stopDiagInvestigation();}catch(_){}});
+function diagTimeStr(ts){try{return new Date(ts).toLocaleTimeString('ja-JP',{hour12:false});}catch(_){return '';}}
+function diagRenderLocal(){
+ const el=document.getElementById('diag_local');if(!el)return;
+ const s=diagState();const now=Date.now();
+ s.buf=s.buf.filter(function(r){return now-r.ts<=900000;});
+ if(!s.buf.length){el.innerHTML='<div class="diagitem">（なし）</div>';}
+ else el.innerHTML=s.buf.map(function(r,i){return '<label class="diagitem"><input type="checkbox" class="diagpick" value="'+i+'" checked><span>'+esc(diagTimeStr(r.ts))+' '+esc(r.code)+' '+esc(r.site)+' '+esc(r.reason)+' '+esc(r.siteId)+(r.count>1?' ×'+r.count:'')+'</span></label>';}).join('');
+ const st=document.getElementById('diag_stats');
+ if(st){const c=s.stats;st.textContent='送信 '+c.sent+' / 保存確認 '+c.acked+' / 集約 '+c.agg+' / 抑止（形式 '+c.invalid+'・頻度 '+c.rate+'・未接続 '+c.wsdrop+'）'+(s.disabled?' / 診断は停止中':'');}
+}
+function diagRenderStored(){
+ const el=document.getElementById('diag_remote');if(!el)return;
+ const s=diagState();const j=s.remote;
+ if(!j){el.innerHTML='<div class="diagitem">（未取得）</div>';return;}
+ const items=Array.isArray(j.items)?j.items:[];
+ const head='保存 '+String(j.count||0)+' 件';
+ if(!items.length){el.innerHTML='<div class="diagitem">'+esc(head)+'（なし）</div>';return;}
+ el.innerHTML='<div class="diagitem">'+esc(head)+'</div>'+items.map(function(r){
+  const t=(typeof r.t==='number')?diagTimeStr(r.t*1000):'';
+  return '<div class="diagitem"><span>'+esc(t)+' '+esc(String(r.code||''))+' '+esc(String(r.site||''))+' '+esc(String(r.reason||''))+' '+esc(String(r.siteId||''))+((typeof r.count==='number'&&r.count>1)?' ×'+r.count:'')+'</span></div>';
+ }).join('');
+}
+function openDiag(){document.getElementById('diag').style.display='block';document.getElementById('diagbackdrop').style.display='block';diagRenderLocal();diagRenderStored();diagRequestStored();}
+function closeDiag(){document.getElementById('diag').style.display='none';document.getElementById('diagbackdrop').style.display='none';}
+function diagSendSelected(){
+ const s=diagState();
+ const picks=Array.prototype.slice.call(document.querySelectorAll('.diagpick')).filter(function(c){return c.checked;}).map(function(c){return parseInt(c.value,10);});
+ const recs=s.buf.filter(function(_,i){return picks.indexOf(i)>=0;});
+ recs.forEach(function(r){diagTrySend(r,true);});
+ diagRenderLocal();
+}
+function diagClearLocal(){const s=diagState();s.buf=[];s.agg={};diagRenderLocal();}
+function diagRequestStored(){try{if(typeof ws!=='undefined'&&ws&&ws.readyState===1)ws.send(JSON.stringify({type:'client_diag_list'}));}catch(_){}}
+function diagClearRemote(){try{if(typeof ws!=='undefined'&&ws&&ws.readyState===1)ws.send(JSON.stringify({type:'client_diag_clear'}));}catch(_){}}
+/* clientDiagModule:end */
 if(window.__magiHeadInitError){clog('head init init-error'+errReason({error:String(window.__magiHeadInitError).slice(0,200),error_code:'head_init'}));delete window.__magiHeadInitError;} /* jsHeadInitReason jsHeadInitErrReason */ if(window.__magiFontCssError){clog('font css load load-error'+errReason({error:String(window.__magiFontCssError).slice(0,200),error_code:'font_css_load'}));delete window.__magiFontCssError;} /* jsFontCssFlush: head-stashed font error must reach console */
 window.addEventListener('error',ev=>{try{clog('window global-error'+errReason(ev&&ev.error?ev.error:(ev&&typeof ev.message==='string'?ev.message:null)));}catch(_){}}); /* jsGlobalErrorReason */
 window.addEventListener('unhandledrejection',ev=>{try{clog('unhandled promise-rejection'+errReason(ev?ev.reason:null));}catch(_){}}); /* jsGlobalErrorReason */ window.addEventListener('error',ev=>{try{const t=ev&&ev.target;if(t&&(t.tagName==='IMG'||t.tagName==='VIDEO'||t.tagName==='AUDIO')){const src=typeof t.currentSrc==='string'&&t.currentSrc?t.currentSrc:(typeof t.src==='string'?t.src:'');const mm=/[?&]api=([a-z_]+)/.exec(src);clog('media load failed '+t.tagName.toLowerCase()+(mm?' api='+mm[1]:'')+errReason({error:'メディア読込失敗',error_code:'media_load'}));}}catch(_){}},true); /* jsMediaLoadReason jsMediaLoadReason: broken image/video/audio must leave reason */
@@ -4574,8 +4735,9 @@ function connectWS(){
  try{ws=new WebSocket(proto+'//'+location.host+'/ws');} /* jsWsCloseReason: ctor throw must not kill reconnect */
  catch(e){clog('ws connect connect-error'+errReason(e));setTimeout(connectWS,wsRetry);wsRetry=Math.min(wsRetry*2,30000);return;} /* jsWsCloseReason */
  ws.onopen=()=>{wsRetry=1000;};
- ws.onmessage=ev=>{let j;try{if(!ev||typeof ev.data!=='string'){clog('ws frame type-non-string dropped'+errReason({error:'WebSocketフレームが文字列ではありません',error_code:'validation'}));return;} /* jsWsFrameReason */ /* jsWsDataGuard: binary/object frame must not coerce */j=JSON.parse(ev.data);}catch(e){clog('ws message parse parse-error'+errReason(e)+dataHead(ev&&ev.data));return;} /* jsWsParseReason: dropped frame must leave a reason */if(!j||typeof j!=='object'){clog('ws frame type-non-object dropped'+errReason({error:'WebSocketフレームがオブジェクトではありません',error_code:'validation'}));return;} /* jsWsFrameReason */
+ ws.onmessage=ev=>{let j;try{if(!ev||typeof ev.data!=='string'){clog('ws frame type-non-string dropped'+errReason({error:'WebSocketフレームが文字列ではありません',error_code:'validation'}));reportDiagnostic({code:'WS_FRAME_INVALID',site:'WS_MESSAGE',stage:'FRAME_CHECK',reason:'NON_STRING_FRAME',siteId:'WS_PARSE_01'});return;} /* jsWsFrameReason */ /* jsWsDataGuard: binary/object frame must not coerce */j=JSON.parse(ev.data);}catch(e){clog('ws message parse parse-error'+errReason(e)+dataHead(ev&&ev.data));reportDiagnostic({code:'JSON_PARSE_FAILED',site:'WS_MESSAGE',stage:'PARSE_EVENT',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'WS_PARSE_01',size:(ev&&typeof ev.data==='string')?ev.data.length:0,offset:diagOffsetFromError(e)});return;} /* jsWsParseReason: dropped frame must leave a reason */if(!j||typeof j!=='object'){clog('ws frame type-non-object dropped'+errReason({error:'WebSocketフレームがオブジェクトではありません',error_code:'validation'}));reportDiagnostic({code:'WS_FRAME_INVALID',site:'WS_MESSAGE',stage:'FRAME_CHECK',reason:'NON_OBJECT_FRAME',siteId:'WS_PARSE_01'});return;} /* jsWsFrameReason */
   if(j.event==='webui.reload'){clog('webui.reload '+(typeof j.spa_version==='string'?j.spa_version:'')); /* jsWsLogTypeSafe: object fields must not log [object Object] */requestReload();return;}
+  if(typeof j.event==='string'&&j.event.indexOf('client_diag.')===0){diagOnEvent(j);return;} /* clientDiagDispatch: diag responses are consumed by the diag module only; never rendered as console lines */
   if(checkSpaVersion(j.spa_version))return;
   if(j.event==='worker.state'){renderWorkers(j.workers||[]);
    const sig=(Array.isArray(j.workers)?j.workers:[]).filter(w=>w&&typeof w==='object'&&Number.isInteger(w.no)).map(w=>w.no+':'+(typeof w.state==='string'?w.state:'')+(typeof w.viewpoint==='string'&&w.viewpoint?'/'+w.viewpoint:'')).join(' '); /* jsWorkersSigTypeSafe: object fields must not poison change detection */
@@ -4601,7 +4763,7 @@ function connectWS(){
     +(typeof _r.credits_balance==='number'&&Number.isFinite(_r.credits_balance)?' credits='+_r.credits_balance:'')
     +(typeof _r.remaining_percent==='number'&&Number.isFinite(_r.remaining_percent)?' remaining='+_r.remaining_percent+'%':''));
    if(j.rate_limit)renderQuota(j.rate_limit);queueLoadStatus();}};
- ws.onclose=ev=>{clog('ws connection-closed'+(ev&&Number.isInteger(ev.code)?' code='+ev.code:'')+(ev&&typeof ev.reason==='string'&&ev.reason?': '+ev.reason.replace(/[\r\n]+/g,' ').slice(0,200):'')); /* jsWsCloseReason */
+ ws.onclose=ev=>{diagOnWsDown();clog('ws connection-closed'+(ev&&Number.isInteger(ev.code)?' code='+ev.code:'')+(ev&&typeof ev.reason==='string'&&ev.reason?': '+ev.reason.replace(/[\r\n]+/g,' ').slice(0,200):'')); /* jsWsCloseReason */
   setTimeout(connectWS,wsRetry);wsRetry=Math.min(wsRetry*2,30000);};
  ws.onerror=ev=>{clog('ws socket-error'+(ev&&typeof ev.type==='string'?' type='+ev.type:'')+(ev&&typeof ev.message==='string'&&ev.message?': '+ev.message.replace(/[\r\n]+/g,' ').slice(0,200):'（詳細はoncloseのcode/reason参照）'));try{ws.close();}catch(e){clog('ws close close-error'+errReason(e));}}; /* jsWsErrorReason */ /* jsWsCloseReason */
 }
@@ -4669,7 +4831,7 @@ function groupRunning(running){
 let currentProjectId=undefined;
 let projTreeOpen={priority:true,other:true},projFold={};
 try{const _plain=v=>(v&&typeof v==='object'&&!Array.isArray(v))?v:null;
- const _load=k=>{try{return JSON.parse(lsGet(k)||'null');}catch(_e){if(_e&&_e.name==='SyntaxError'){try{lsDropCorrupt(k);}catch(_){} try{clog('project tree load load-error'+errReason({error:'key='+k+': '+(typeof _e.message==='string'?_e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('project tree load load-error'+errReason(_e));}catch(_){}} return null;}}; /* jsTreeStorageHeal: per-key parse so one corrupt value cannot drop the other, and the corrupt key is dropped once */
+ const _load=k=>{try{return JSON.parse(lsGet(k)||'null');}catch(_e){reportDiagnostic({code:'STORAGE_PARSE_FAILED',site:'LOCAL_STORAGE',stage:'LOAD',reason:(_e&&_e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'LS_TREE_01'});if(_e&&_e.name==='SyntaxError'){try{lsDropCorrupt(k);}catch(_){} try{clog('project tree load load-error'+errReason({error:'key='+k+': '+(typeof _e.message==='string'?_e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('project tree load load-error'+errReason(_e));}catch(_){}} return null;}}; /* jsTreeStorageHeal: per-key parse so one corrupt value cannot drop the other, and the corrupt key is dropped once */
  const _t=_plain(_load('magiProjTreeOpen'));
  if(_t)projTreeOpen={priority:typeof _t.priority==='boolean'?_t.priority:true,other:typeof _t.other==='boolean'?_t.other:true};
  const _f=_plain(_load('magiProjFold'));
@@ -5370,7 +5532,7 @@ function setChatHeight(h,persist){const cm=document.getElementById('chatmsg');if
   if(e.key==='ArrowUp'){e.preventDefault();setChatHeight(cur+16);}
   else if(e.key==='ArrowDown'){e.preventDefault();setChatHeight(cur-16);}});})();
 function settingsOpen(){const el=document.getElementById('settings');return el&&el.style.display!=='none';}
-function modalOpen(){for(const id of['settings','assets','members','asseteditor','movieedit','calendar','repoview','vibemode','consumption','genhist','scheduler','wikisearch']){const el=document.getElementById(id);if(el&&el.style.display!=='none')return true;}return false;}
+function modalOpen(){for(const id of['settings','assets','members','asseteditor','movieedit','calendar','repoview','vibemode','consumption','genhist','scheduler','wikisearch','diag']){const el=document.getElementById(id);if(el&&el.style.display!=='none')return true;}return false;}
 document.addEventListener('paste',e=>{
  if(!document.body.classList.contains('authed'))return;
  if(assetsOpen()&&!settingsOpen()&&!assetEditorOpen()){
@@ -5918,7 +6080,7 @@ async function loadChat(){const seq=++chatLoadSeq;let j;
  if(seq!==chatLoadSeq)return;
  const chatRows=Array.isArray(j.chat)?j.chat.filter(c=>c&&typeof c==='object'&&Number.isInteger(c.id)):[];
  const prog=chatRows.filter(c=>['pending','discussing','integrating'].includes(c.status)).map(c=>{
-  let vp=[],vpErr='';try{vp=JSON.parse(typeof c.viewpoints==='string'?c.viewpoints:'[]'); /* jsChatJsonTypeSafe jsChatJsonReason */if(!Array.isArray(vp))vp=[];}catch(e){vp=[];vpErr=errReason(e)+dataHead(c.viewpoints);}
+  let vp=[],vpErr='';try{vp=JSON.parse(typeof c.viewpoints==='string'?c.viewpoints:'[]'); /* jsChatJsonTypeSafe jsChatJsonReason */if(!Array.isArray(vp))vp=[];}catch(e){vp=[];vpErr=errReason(e)+dataHead(c.viewpoints);reportDiagnostic({code:'JSON_PARSE_FAILED',site:'CHAT_VIEWPOINTS',stage:'PARSE_FIELD',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'CHAT_VP_01',size:(typeof c.viewpoints==='string')?c.viewpoints.length:0});}
   const _vp=vp.filter(x=>typeof x==='string'&&x);return 'chat#'+c.id+' '+c.status+(_vp.length?' ['+_vp.join(' / ')+']':'')+(vpErr?' viewpoints parse parse-error'+vpErr:''); /* jsChatJsonReason */ /* jsVpJoinTypeSafe: object viewpoints must not render [object Object] */}).join('\n');
  if(prog!==chatSig){chatSig=prog;if(prog)prog.split('\n').forEach(l=>clog(l));}
  if(Object.keys(chatErrSeen).length>1000)chatErrSeen={};
@@ -5928,7 +6090,7 @@ async function loadChat(){const seq=++chatLoadSeq;let j;
  const histEl=document.querySelector('.chathistory');
  const nearBottom=!histEl||histEl.scrollHeight-histEl.scrollTop-histEl.clientHeight<160||!histEl.dataset.loaded;
  document.getElementById('chatlog').innerHTML=chatRows.map(c=>{
-  let imgs=[];try{imgs=JSON.parse(typeof c.images==='string'?c.images:'[]'); /* jsChatJsonTypeSafe jsChatJsonReason */if(!Array.isArray(imgs))imgs=[];}catch(e){imgs=[];if(!window.__magiImgJsonErrSeen)window.__magiImgJsonErrSeen={};if(!window.__magiImgJsonErrSeen[c.id]){window.__magiImgJsonErrSeen[c.id]=1;clog('chat#'+c.id+' images parse parse-error'+errReason(e)+dataHead(c.images));}}
+  let imgs=[];try{imgs=JSON.parse(typeof c.images==='string'?c.images:'[]'); /* jsChatJsonTypeSafe jsChatJsonReason */if(!Array.isArray(imgs))imgs=[];}catch(e){imgs=[];reportDiagnostic({code:'JSON_PARSE_FAILED',site:'CHAT_IMAGES',stage:'PARSE_FIELD',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'CHAT_IMG_01',size:(typeof c.images==='string')?c.images.length:0});if(!window.__magiImgJsonErrSeen)window.__magiImgJsonErrSeen={};if(!window.__magiImgJsonErrSeen[c.id]){window.__magiImgJsonErrSeen[c.id]=1;clog('chat#'+c.id+' images parse parse-error'+errReason(e)+dataHead(c.images));}}
   imgs=imgs.filter(im=>im&&typeof im==='object'&&typeof im.id==='string'&&im.id);
   const imgHtml=imgs.map(im=>'<img class="chatimg" src="?api=image&id='+encodeURIComponent(im.id)+'" data-name="'+esc(typeof im.name==='string'&&im.name?im.name:im.id)+'" /* jsChatFieldTypeSafe */ data-id="'+esc(im.id)+'" data-chat="'+c.id+'" alt="" onclick="openImgMenu(event,this)" oncontextmenu="openImgMenu(event,this);return false">').join('');
   const aiHtml=imgHtml
