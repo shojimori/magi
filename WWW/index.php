@@ -121,7 +121,7 @@ function wdb(): PDO { global $WEBUI_DB,$WEBUI_DATA; if(is_link($WEBUI_DATA)||is_
   if(!in_array('kind',$pcols,true)) $p->exec("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT ''");
   $ccSt=$p->prepare("PRAGMA table_info(chat)"); $ccSt->execute(); $cols=array_column($ccSt->fetchAll(PDO::FETCH_ASSOC),'name'); $ccSt->closeCursor(); /* pragmaWdbCursorFix */
   if(!in_array('attachments',$cols,true)) $p->exec("ALTER TABLE chat ADD COLUMN attachments TEXT");
-  foreach(['context'=>'TEXT','state'=>'TEXT','mode'=>'TEXT','viewpoints'=>'TEXT','rounds'=>'INTEGER','task_ids'=>'TEXT','answer'=>'TEXT','error_text'=>'TEXT','images'=>'TEXT','project_id'=>'INTEGER','username'=>'TEXT'] as $col=>$type)
+  foreach(['context'=>'TEXT','state'=>'TEXT','mode'=>'TEXT','viewpoints'=>'TEXT','rounds'=>'INTEGER','task_ids'=>'TEXT','answer'=>'TEXT','error_text'=>'TEXT','images'=>'TEXT','project_id'=>'INTEGER','username'=>'TEXT','target_lang'=>'TEXT'] as $col=>$type)
     if(!in_array($col,$cols,true)) $p->exec("ALTER TABLE chat ADD COLUMN $col $type");
   // Preset project: translation-only channel, always present in the sidebar.
   // Dedupe (concurrent first opens could seed twice), then a partial unique
@@ -2057,14 +2057,16 @@ if($api!==null){
           $pid=$pid===0?null:$pid; }
       } else $pid=projects_state()['current_project_id'];
       require_project_access($pid);
+      $tl=sstr($b['target_lang']??''); if(!in_array($tl,['ja','ko','en'],true)) $tl='';
+      if($tl!==''&&!($pid!==null&&project_kind($db,$pid)==='translate')) $tl=''; /* translateTargetLangGate: the output-language choice applies only inside the translate preset */
       $db->exec('BEGIN IMMEDIATE');
       try{
         $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating')");
         $st->execute([session_user()]); $pending=inum($st->fetchColumn()) /* countFetchStrict */; $st->closeCursor();
         if($pending>=30){ try{ $db->exec('ROLLBACK'); }catch(Throwable $rbE){ error_log('magi chat pending rollback error stage=chat_submit class='.get_class($rbE)); throw $rbE; } /* chatPendingRollbackStageLog */
           json_out(['error'=>'チャットを送信できません。実行中のチャットが多すぎます（上限30件）。完了を待ってから再送してください','error_code'=>'chat_rate_limit'],429) /* phpRateCode */; }
-        $db->prepare("INSERT INTO chat(message,task_id,created_at,attachments,context,state,project_id,username) VALUES(?,NULL,datetime('now','+9 hours'),?,?, 'pending',?,?)")
-          ->execute([$disp,json_encode(array_column($atts,'id'),JSON_INVALID_UTF8_SUBSTITUTE)?:'[]',$prompt,$pid,session_user()]); /* attachIdJsonStrict */
+        $db->prepare("INSERT INTO chat(message,task_id,created_at,attachments,context,state,project_id,username,target_lang) VALUES(?,NULL,datetime('now','+9 hours'),?,?, 'pending',?,?,?)")
+          ->execute([$disp,json_encode(array_column($atts,'id'),JSON_INVALID_UTF8_SUBSTITUTE)?:'[]',$prompt,$pid,session_user(),$tl===''?null:$tl]); /* attachIdJsonStrict */
         $chatId=inum($db->lastInsertId()) /* lastInsertStrict */;
         $db->exec('COMMIT');
       }catch(Throwable $e){ try{ $db->exec('ROLLBACK'); }catch(Throwable $e2){ error_log('magi cleanup/rollback error class='.get_class($e2)); } /* phpRollbackLog */ throw $e; }
@@ -3107,6 +3109,7 @@ pre{white-space:pre-wrap;word-break:break-word}.warn{color:#fbbf24}.err{color:#f
 #voicestatus.info{color:#94a3b8}
 #sendbtn{flex:none;width:36px;height:36px;padding:0;border-radius:50%;background:#9aa0a6;color:#202124;display:flex;align-items:center;justify-content:center}
 #sendbtn svg{width:18px;height:18px;display:block}
+#translang{flex:none;max-width:6.5em;background:transparent;border:0;outline:none;color:#202124;font-size:calc(14px * var(--magi-font-scale,1));padding:6px 0;cursor:pointer}
 #sendbtn:hover{background:#80868b}
 .chathistory{flex:1;min-height:0;max-height:none;overflow-y:auto;background:transparent;border:0;box-shadow:none;padding:4px}
 .statuscard{flex:none;max-height:30dvh;overflow-y:auto}
@@ -3746,7 +3749,7 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <div id="app" style="display:none">
 <div class="maincol">
 <div class="card chathistory"><div id="chatlog"></div></div>
-<div class="card chatcompose"><div id="chatresize" role="separator" aria-orientation="horizontal" aria-label="入力欄の高さ" title="ドラッグで入力欄の高さ変更" tabindex="0"></div><div id="plusmenu" style="display:none"><button type="button" onclick="pickFile('file')">📄 ファイルをアップロード</button><button type="button" onclick="pickFile('image')">🖼 画像をアップロード</button></div><div id="attachments"></div><div id="voicestatus" role="status" aria-live="polite"></div><input type="file" id="fileinput" style="display:none" multiple><input type="file" id="imageinput" accept="image/*" style="display:none" multiple><div class="chatinput"><button class="iconbtn" type="button" aria-label="追加" title="追加" onclick="togglePlusMenu(event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button><textarea id="chatmsg" rows="1" onkeydown="chatKeydown(event)" oninput="autoChatHeight()"></textarea><button class="iconbtn" id="micbtn" type="button" aria-label="音声入力" title="音声入力" aria-pressed="false" onclick="toggleVoice()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg></button><button id="sendbtn" type="button" onclick="sendChatClick()" aria-label="送信" title="送信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div></div>
+<div class="card chatcompose"><div id="chatresize" role="separator" aria-orientation="horizontal" aria-label="入力欄の高さ" title="ドラッグで入力欄の高さ変更" tabindex="0"></div><div id="plusmenu" style="display:none"><button type="button" onclick="pickFile('file')">📄 ファイルをアップロード</button><button type="button" onclick="pickFile('image')">🖼 画像をアップロード</button></div><div id="attachments"></div><div id="voicestatus" role="status" aria-live="polite"></div><input type="file" id="fileinput" style="display:none" multiple><input type="file" id="imageinput" accept="image/*" style="display:none" multiple><div class="chatinput"><button class="iconbtn" type="button" aria-label="追加" title="追加" onclick="togglePlusMenu(event)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button><textarea id="chatmsg" rows="1" onkeydown="chatKeydown(event)" oninput="autoChatHeight()"></textarea><select id="translang" style="display:none" aria-label="翻訳の出力言語" title="翻訳の出力言語" onchange="transLangChange()"><option value="auto">自動</option><option value="ja">日本語</option><option value="ko">韓国語</option><option value="en">英語</option></select><button class="iconbtn" id="micbtn" type="button" aria-label="音声入力" title="音声入力" aria-pressed="false" onclick="toggleVoice()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg></button><button id="sendbtn" type="button" onclick="sendChatClick()" aria-label="送信" title="送信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></div></div>
 </div>
 <aside id="console"><div id="rightresize" class="panelresize" role="separator" aria-orientation="vertical" aria-label="右コンソールの幅" title="ドラッグで右コンソールの幅変更（ダブルクリックで初期幅）" tabindex="0" aria-valuemin="200" aria-valuemax="680"></div><div id="status"></div><div id="mentions"></div><div id="diagbar"><button type="button" id="diagbtn" onclick="openDiag()">診断</button><span id="diagmode" style="display:none">調査中 <span id="diagmodeleft"></span><button type="button" onclick="stopDiagInvestigation()">停止</button></span></div><div id="consolelog"></div></aside>
 </div></main>
@@ -4857,6 +4860,10 @@ function groupRunning(running){
  return html;
 }
 let currentProjectId=undefined;
+let transTargetLang='auto';
+try{const _tl=lsGet('magiTranslateTargetLang');if(_tl==='ja'||_tl==='ko'||_tl==='en')transTargetLang=_tl;}catch(e){try{clog('translate target lang load storage-error'+errReason(e));}catch(_){}} /* jsInitialLoadReason */
+function transLangChange(){const s=document.getElementById('translang');const v=s&&typeof s.value==='string'?s.value:'';transTargetLang=(v==='ja'||v==='ko'||v==='en')?v:'auto';try{lsSet('magiTranslateTargetLang',transTargetLang);}catch(e){try{clog('translate target lang save storage-error'+errReason(e));}catch(_){}}} /* jsSettingsPersistReason */
+function updateTransLang(){const s=document.getElementById('translang');if(!s)return;const on=(Array.isArray(projectRows)?projectRows:[]).some(r=>r&&typeof r==='object'&&r.kind==='translate'&&r.id===currentProjectId);s.style.display=on?'':'none';if(on&&s.value!==transTargetLang)s.value=transTargetLang;}
 let projTreeOpen={priority:true,other:true},projFold={};
 try{const _plain=v=>(v&&typeof v==='object'&&!Array.isArray(v))?v:null;
  const _load=k=>{try{return JSON.parse(lsGet(k)||'null');}catch(_e){reportDiagnostic({code:'STORAGE_PARSE_FAILED',site:'LOCAL_STORAGE',stage:'LOAD',reason:(_e&&_e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'LS_TREE_01'});if(_e&&_e.name==='SyntaxError'){try{lsDropCorrupt(k);}catch(_){} try{clog('project tree load load-error'+errReason({error:'key='+k+': '+(typeof _e.message==='string'?_e.message.slice(0,120):'parse error'),error_code:'storage_parse'}));}catch(_){}}else{try{clog('project tree load load-error'+errReason(_e));}catch(_){}} return null;}}; /* jsTreeStorageHeal: per-key parse so one corrupt value cannot drop the other, and the corrupt key is dropped once */
@@ -4891,6 +4898,7 @@ function renderProjects(j){const rows=Array.isArray(j&&j.projects)?j.projects.fi
  const presets=rows.filter(r=>r.kind==='translate'),pinned=rows.filter(r=>(r.pinned===1||r.pinned===true)&&r.kind!=='translate'),others=rows.filter(r=>!(r.pinned===1||r.pinned===true)&&r.kind!=='translate') /* jsPinnedStrict */;
  const cm=document.getElementById('chatmsg');
  if(cm)cm.placeholder=presets.some(r=>r.id===currentProjectId)?'翻訳する文章を入力（日本語⇄英語、言語指定も可）':'';
+ updateTransLang();
  el.innerHTML='<div class="projrow"><button type="button" class="projfold" aria-label="履歴を開閉" onclick="toggleProjFold(0)">'+(projChatsOpen(0)?'▾':'▸')+'</button><button type="button" class="proj'+(currentProjectId===null?' sel':'')+'" title="一時チャット" onclick="selectProject(0)"><span class="projicon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7V4.2"/><circle cx="12" cy="2.8" r="1.3" fill="currentColor" stroke="none"/><rect x="5" y="7" width="14" height="12" rx="2"/><path d="M5 12H2.8M21.2 12H19"/><path d="M2.8 10v4M21.2 10v4"/><circle cx="9.3" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.7" cy="12" r="1.15" fill="currentColor" stroke="none"/><rect x="8.5" y="15.1" width="7" height="2.7" rx="0.6"/><path d="M10.8 15.1v2.7M13.2 15.1v2.7"/></svg></span>一時チャット'+(countBadge(j.temporary_running)?' <span class="runbadge">●'+countBadge(j.temporary_running)+'</span>':'')+'</button></div>'
   +projChatsHtml(j.temporary_chats,0)
   +presets.map(projRow).join('')
@@ -6096,7 +6104,8 @@ function sendChatClick(){if(Date.now()-sendTapAt<700){clog('chat send duplicate 
 async function sendChat(){if(chatSending){clog('chat send busy blocked'+errReason({error:'送信中です',error_code:'busy'}));return;} /* jsSendBusyReason */chatSending=true;
  try{if(recording)stopVoice(true);const pid=currentProjectId??null;
   const sentMsg=document.getElementById('chatmsg').value;const sentIds=(Array.isArray(attachments)?attachments:[]).filter(a=>a&&typeof a==='object'&&typeof a.id==='string'&&/^[a-f0-9]{32}$/.test(a.id)).map(a=>a.id); /* jsAttachmentElemSafe: null/tampered attachment must not crash send or reach API */
-  await api('chat',{method:'POST',body:JSON.stringify({message:sentMsg,attachment_ids:sentIds,project_id:pid})});
+  const _tl=(['ja','ko','en'].includes(transTargetLang)&&(Array.isArray(projectRows)?projectRows:[]).some(r=>r&&typeof r==='object'&&r.kind==='translate'&&r.id===pid))?transTargetLang:''; /* jsTranslateTargetLang: the menu choice is sent only inside the translate preset */
+  await api('chat',{method:'POST',body:JSON.stringify({message:sentMsg,attachment_ids:sentIds,project_id:pid,...(_tl?{target_lang:_tl}:{})})});
   attachments=(Array.isArray(attachments)?attachments:[]).filter(a=>a&&typeof a==='object'&&!sentIds.includes(a.id)); /* jsAttachmentElemSafe */renderAttachments();
   const cm=document.getElementById('chatmsg');if(cm.value===sentMsg){cm.value='';try{sessionStorage.removeItem(LS_PREFIX+'magiChatDraft');}catch(e){try{clog('chat draft clear session-error'+errReason(e));}catch(_){}} /* jsSessionDraftReason */}autoChatHeight();loadAll();
  }catch(e){const m=errReason(e).slice(2);clog('chat send failed: '+m); /* jsChatSendReason sendFailVisible: silent failure looks like a dead button on iPad */
