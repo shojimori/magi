@@ -29,6 +29,12 @@ define('MAGI_MOVIE_OUTPUT_DIR', MAGI_STATE_DIR . '/movie-renders');
 define('MAGI_UPLOADS_DIR', '/var/magi/uploads');
 define('MAGI_WORKERS_DIR', '/var/magi/workers');
 
+// ローカルワーカー（クローズド、PC0025 の Qwen4）の PC0007 側入口。
+// デーモン側アダプタが SSH トンネルでこのポートに Ollama を見せ、WebUI は
+// Codex ワーカーと同じ fsockopen の探りで生死を判定する。
+define('MAGI_LOCAL_WORKER_HOST', '127.0.0.1');
+define('MAGI_LOCAL_WORKER_PORT', 11436);
+
 function magi_worker_dir(int $i): string
 {
     return MAGI_WORKERS_DIR . '/worker' . $i;
