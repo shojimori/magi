@@ -44,11 +44,46 @@ TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
+_reported_kinds = set()
+
+
+def report_error(kind, detail):
+    """Surface a collector-side failure in the audit log it feeds.
+
+    The collector's own failures used to leave no trace in the
+    magi-auth-reject log: a failed container listing ended the run with a
+    traceback on cron's stderr, a failed log read looked exactly like "no
+    rejections", and a lost dedupe state silently re-forwarded records on
+    the next run. Reports go to stderr and, best effort, to the same
+    syslog stream as the rejection records (same key shape); a failed
+    report never crashes the run, and each kind is reported at most once
+    per run.
+    """
+    if kind in _reported_kinds:
+        return
+    _reported_kinds.add(kind)
+    detail = re.sub(r"[^A-Za-z0-9_.=-]", "_", str(detail))[:120]
+    print("collect-auth-reject: collector_error kind=%s detail=%s"
+          % (kind, detail), file=sys.stderr)
+    if DRY_RUN:
+        return
+    try:
+        subprocess.run(
+            ["logger", "-t", "magi-auth-reject", "-p", "local4.warning",
+             "worker=- port=- result=error reason=collector_error "
+             "kind=%s detail=%s" % (kind, detail)],
+            timeout=10, check=False)
+    except Exception:
+        pass
+
+
 def docker_logs(container, since_sec):
     out = subprocess.run(
         ["sudo", "-n", "docker", "logs", "--timestamps",
          "--since", "%ds" % since_sec, container],
         capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        report_error("logs_failed", "%s rc=%d" % (container, out.returncode))
     return out.stdout + out.stderr
 
 
@@ -56,9 +91,16 @@ def list_containers():
     override = os.environ.get("AUTHREJECT_CONTAINERS")
     if override:
         return [c for c in override.split(",") if c]
-    out = subprocess.run(
-        ["sudo", "-n", "docker", "ps", "--format", "{{.Names}}"],
-        capture_output=True, text=True, timeout=30)
+    try:
+        out = subprocess.run(
+            ["sudo", "-n", "docker", "ps", "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=30)
+    except Exception as e:
+        report_error("list_failed", type(e).__name__)
+        return []
+    if out.returncode != 0:
+        report_error("list_failed", "rc=%d" % out.returncode)
+        return []
     return [n.strip() for n in out.stdout.splitlines()
             if re.fullmatch(r"codex-worker[1-9]", n.strip())]
 
@@ -68,7 +110,9 @@ def main():
     try:
         with open(STATE_PATH) as f:
             state = json.load(f)
-    except Exception:
+    except Exception as e:
+        if os.path.exists(STATE_PATH):
+            report_error("state_load_failed", type(e).__name__)
         state = {}
     seen = {k: v for k, v in state.get("seen", {}).items()
             if now - v < PRUNE_SEC}
@@ -78,6 +122,8 @@ def main():
         except Exception as e:
             print("collect failed for %s: %s" % (container, e),
                   file=sys.stderr)
+            report_error("logs_failed", "%s %s"
+                         % (container, type(e).__name__))
             continue
         for line in raw.splitlines():
             line = ANSI_RE.sub("", line)
@@ -103,15 +149,21 @@ def main():
             if DRY_RUN:
                 print(record)
             else:
-                subprocess.run(
-                    ["logger", "-t", "magi-auth-reject",
-                     "-p", "local4.warning", record],
-                    timeout=10, check=False)
+                try:
+                    subprocess.run(
+                        ["logger", "-t", "magi-auth-reject",
+                         "-p", "local4.warning", record],
+                        timeout=10, check=False)
+                except Exception as e:
+                    report_error("forward_failed", type(e).__name__)
     state["seen"] = seen
     tmp = STATE_PATH + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(state, f)
-    os.replace(tmp, STATE_PATH)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, STATE_PATH)
+    except Exception as e:
+        report_error("state_save_failed", type(e).__name__)
 
 
 if __name__ == "__main__":
