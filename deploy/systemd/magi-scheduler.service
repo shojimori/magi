@@ -4,4 +4,4 @@ After=network.target
 [Service]
 Type=oneshot
 User=www-data
-ExecStart=/usr/bin/php /home/muse/codex-coproc/magi-scheduler.php
+ExecStart=/usr/bin/php /usr/local/Auto/magi/PHP/magi-scheduler.php

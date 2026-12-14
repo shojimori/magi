@@ -4,11 +4,12 @@
 //   php magi-scheduler.php            due schedules only
 //   php magi-scheduler.php --force=ID run one schedule now (even if disabled)
 declare(strict_types=1);
-$WEBUI_DB='/home/muse/codex-coproc/webui-data/webui.sqlite3';
-$DATA_DIR='/home/muse/codex-coproc/webui-data';
-$ORCHESTRATOR='/home/muse/codex-coproc/magi-chat-orchestrator.php';
-$RATE_STATE='/home/muse/codex-coproc/rate-limit-state.json';
-require_once '/home/muse/codex-coproc/magi-scheduler-lib.php';
+require_once __DIR__ . '/paths.php';
+$WEBUI_DB=MAGI_WEBUI_DB;
+$DATA_DIR=MAGI_STATE_DIR;
+$ORCHESTRATOR=MAGI_PHP_DIR . '/magi-chat-orchestrator.php';
+$RATE_STATE=MAGI_RATE_LIMIT_STATE;
+require_once __DIR__ . '/magi-scheduler-lib.php';
 
 /* schedulerArgStrict: one strict --force only; unknown args must not tick */
 $forceId=0;
