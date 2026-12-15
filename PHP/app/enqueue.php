@@ -30,13 +30,61 @@ class Enqueue extends Common
         return '# rate_limit remaining=' . $v('remaining_percent') . '% used=' . $v('used_percent') . '% credits=' . $v('credits_balance') . ' threshold_credits=' . $v('threshold_credits_balance') . ' resume_credits=' . $v('resume_credits_balance') . ' safe_stop=' . ((($s['safe_stop'] ?? false) === true) ? 'yes' : 'no') /* enqueueRateLineSafe: "false" string is not stopped */ . ' phase=' . $v('phase') . ' checked_at=' . $v('checked_at');
     }
 
+    /* enqueueFleetModels: the set of models a --model value may name is
+       read mechanically from the workers' own codex-home config.toml
+       files, so the CLI never accepts a model no worker runs (a task
+       pinned to such a model would wait in the queue forever). A short
+       group name (astra / sol / luna) resolves when exactly one fleet
+       model carries it as its suffix. */
+    public function fleetModels()
+    {
+        $found = [];
+        for ($i = 1; $i <= 9; $i++) {
+            $path = self::base_dir . '/worker' . $i . '/codex-home/config.toml';
+            if (is_link($path)) {
+                continue;
+            }
+            $raw = @file_get_contents($path, false, null, 0, 65537);
+            if (!is_string($raw) || strlen($raw) > 65536) {
+                continue;
+            }
+            if (preg_match('/^model\s*=\s*"([^"]{1,128})"/m', $raw, $m) && preg_match('/^[A-Za-z0-9][A-Za-z0-9._\-]*$/', $m[1])) {
+                $found[$m[1]] = true;
+            }
+        }
+        return array_keys($found);
+    }
+
+    public function resolveModel($value)
+    {
+        $fleet = $this->fleetModels();
+        if (in_array($value, $fleet, true)) {
+            return $value;
+        }
+        $cands = [];
+        foreach ($fleet as $fm) {
+            if (strlen($fm) > strlen($value) + 1 && substr($fm, -strlen('-' . $value)) === '-' . $value) {
+                $cands[] = $fm;
+            }
+        }
+        return count($cands) === 1 ? $cands[0] : null;
+    }
+
     public function main($argv)
     {
         $priority = 0;
         $prompt = null;
         $mode = 'open';
+        $modelReq = null;
         foreach (array_slice($argv, 1) as $arg) {
-            if (strpos($arg, '--mode=') === 0) {
+            if (strpos($arg, '--model=') === 0) {
+                $mv = substr($arg, 8);
+                if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$/', $mv)) {
+                    fwrite(STDERR, "model不正\n");
+                    return 1;
+                }
+                $modelReq = $mv;
+            } elseif (strpos($arg, '--mode=') === 0) {
                 $mv = substr($arg, 7);
                 if ($mv !== 'open' && $mv !== 'closed') {
                     fwrite(STDERR, "mode不正\n");
@@ -58,9 +106,12 @@ class Enqueue extends Common
             } elseif ($arg === '--list') {
                 echo $this->rateLine() . "\n";
                 /* enqueueListClosedExcluded: closed tasks stay inside the closed domain; even their prompt heads must not surface in this monitoring view (the record cron consumes --list) */
-                $rows = $this->db->query("SELECT id, priority, status, worker, created_at, substr(prompt,1,60) AS prompt FROM tasks WHERE COALESCE(mode,'open') != 'closed' ORDER BY id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
+                $rows = $this->db->query("SELECT id, priority, status, worker, created_at, substr(prompt,1,60) AS prompt, model_req, model FROM tasks WHERE COALESCE(mode,'open') != 'closed' ORDER BY id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
                 foreach ($rows as $r) {
-                    echo $r['id'] . "\t" . $r['priority'] . "\t" . $r['status'] . "\t" . ($r['worker'] ?? '-') . "\t" . $r['created_at'] . "\t" . $r['prompt'] . "\n";
+                    /* enqueueListModelTail: model columns are appended after
+                       the prompt so existing tab-position consumers of
+                       --list (record cron uses fields 0-5) are unaffected */
+                    echo $r['id'] . "\t" . $r['priority'] . "\t" . $r['status'] . "\t" . ($r['worker'] ?? '-') . "\t" . $r['created_at'] . "\t" . $r['prompt'] . "\t" . ($r['model_req'] ?? '-') . "\t" . ($r['model'] ?? '-') . "\n";
                 }
                 return 0;
             } elseif (strpos($arg, '--show=') === 0) {
@@ -87,11 +138,26 @@ class Enqueue extends Common
             return 1;
         }
         if ($prompt === null || $prompt === '') {
-            fwrite(STDERR, "usage: enqueue.php [--priority=N] [--mode=open|closed] \"prompt\" | --list | --show=ID | --status\n");
+            fwrite(STDERR, "usage: enqueue.php [--priority=N] [--mode=open|closed] [--model=NAME] \"prompt\" | --list | --show=ID | --status\n");
             return 1;
         }
-        $st = $this->db->prepare("INSERT INTO tasks (priority, prompt, status, created_at, mode) VALUES (?, ?, 'queued', ?, ?)");
-        $st->execute([$priority, $prompt, $this->now(), $mode]);
+        $modelReqStored = null;
+        if ($modelReq !== null) {
+            if ($mode === 'closed') {
+                /* enqueueModelClosedReject: the closed local path has no
+                   model choice; accepting the option would silently drop
+                   the constraint, so the combination fails visibly */
+                fwrite(STDERR, "model指定はclosedでは無効\n");
+                return 1;
+            }
+            $modelReqStored = $this->resolveModel($modelReq);
+            if ($modelReqStored === null) {
+                fwrite(STDERR, "model不明: " . $modelReq . " (fleet: " . implode(', ', $this->fleetModels()) . ")\n");
+                return 1;
+            }
+        }
+        $st = $this->db->prepare("INSERT INTO tasks (priority, prompt, status, created_at, mode, model_req) VALUES (?, ?, 'queued', ?, ?, ?)");
+        $st->execute([$priority, $prompt, $this->now(), $mode, $modelReqStored]);
         echo $this->db->lastInsertId() . "\n";
         $s = $this->rateState();
         if ($s !== null && ($s['safe_stop'] ?? false) === true) { /* enqueueSafeStopStrict: "false" string is not stopped */

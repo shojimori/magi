@@ -86,6 +86,11 @@ class Common
             // Provider/model-agnostic consumption record (Codex, FAL, ...).
             'provider' => 'ALTER TABLE tasks ADD COLUMN provider TEXT',
             'model' => 'ALTER TABLE tasks ADD COLUMN model TEXT',
+            // Requested model constraint for open tasks (enqueue --model):
+            // NULL means any worker model may claim the task. Distinct from
+            // 'model' above, which records the model that actually ran
+            // (written at claim time on both the local and Codex paths).
+            'model_req' => 'ALTER TABLE tasks ADD COLUMN model_req TEXT',
             'credits_balance_start' => 'ALTER TABLE tasks ADD COLUMN credits_balance_start REAL',
             'credits_balance_end' => 'ALTER TABLE tasks ADD COLUMN credits_balance_end REAL',
             'credits_consumed' => 'ALTER TABLE tasks ADD COLUMN credits_consumed REAL',
