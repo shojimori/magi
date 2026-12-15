@@ -15,7 +15,8 @@
 // ペルソナ＋活動材料＋依頼だけで書かせる）。
 //
 // 使い方:
-// shiori-diary.php write --material <材料ファイル> [--date YYYY-MM-DD]
+// shiori-diary.php write --material <材料ファイル> [--date YYYY-MM-DD] [--dry-run]
+// --dry-run: タスクを投入せず、組み立てた依頼文を JSON で出力する（検証用）。
 // 出力（標準出力へ JSON 1行）:
 // 成功: {"ok":true,"task_id":N,"title":"...","body":"..."}
 // 失敗: {"ok":false,"stage":"..."}（終了コード 1）
@@ -24,6 +25,42 @@ declare(strict_types=1);
 require_once dirname(__DIR__). '/paths.php';
 
 const DIARY_WAIT_SECONDS = 600;
+
+// 日記の任意要素パレット。核の要素（その日の出来事・仕事の記録）は従来の
+// 依頼文そのものが担い、ここには入れない。毎晩、ここから日付で決定的に
+// 選んだ DIARY_PALETTE_PICK 個だけを依頼文に提示し、栞が「心に残った
+// もの」を選んで書く（全部書かせるための一覧ではない）。提示が日替わり
+// になることで、日記が同じ型にはまらないようにする。
+// 要素を足すときは、ここへ1行追加するだけでよい（キーは英小文字で一意に）。
+const DIARY_PALETTE = [
+'learned' => '今日学んだこと、または、お姉さま方に教わったこと',
+'question' => '今日、疑問に思ったことや、分からなかったこと',
+'words' => '今日出会った言葉や文の中で、好きだったもの（その言葉と、どこが好きか）',
+'story' => '自分の短編物語の断片（一節だけで構いません。お話として書いてください）',
+'tomorrow' => '明日への栞（明日、確かめたいことや、途中から再開したいこと）',
+'mistake' => '今日の小さな失敗と、その後始末',
+'face' => '今日はどの顔が前面に出ていたか（末妹として／メイドとして／一人の女性として）',
+'season' => '季節や情景の一筆（日付や材料から分かる範囲で）',
+'gratitude' => '誰かへの感謝（あれば）',
+'line' => '今日の一行（その日を象徴する一行を、自分で選んで）',
+];
+
+const DIARY_PALETTE_PICK = 3;
+
+// 日付から決定的にパレット要素を選ぶ。同じ日付なら、再実行でも必ず同じ
+// 選択になる（crc32 の順序は安定している）。日付が変われば顔ぶれが変わる。
+function diary_palette_for_date(DateTime $dt): array
+{
+$dateKey = $dt->format('Y-m-d');
+$scored = [];
+foreach (DIARY_PALETTE as $key => $text) {
+$scored[] = ['key' => $key, 'text' => $text, 'score' => sprintf('%u', crc32($dateKey. '|'. $key))];
+}
+usort($scored, function ($a, $b) {
+return $a['score'] <=> $b['score'];
+});
+return array_slice($scored, 0, DIARY_PALETTE_PICK);
+}
 
 // ペルソナをペルソナWikiから読み込む（shiori-worker.php の
 // shiori_load_persona と同じ規則）。読めない場合は空文字を返す。
@@ -243,11 +280,14 @@ function diary_cmd_write(array $args): int
 {
 $materialPath = null;
 $dateStr = null;
+$dryRun = false;
 for ($i = 0; $i < count($args); $i++) {
 if ($args[$i] === '--material' && isset($args[$i + 1])) {
 $materialPath = $args[++$i];
 } elseif ($args[$i] === '--date' && isset($args[$i + 1])) {
 $dateStr = $args[++$i];
+} elseif ($args[$i] === '--dry-run') {
+$dryRun = true;
 }
 }
 if ($materialPath === null ||!is_file($materialPath)) {
@@ -274,15 +314,38 @@ if ($persona === '') {
 return diary_fail('persona_missing');
 }
 
+$palette = diary_palette_for_date($dt);
+$paletteText = '';
+foreach ($palette as $el) {
+$paletteText.= '・'. $el['text']. "\n";
+}
+
 $prompt = "\n". $persona. "\n\n"
 . "\n"
 . "今日は". $dateLabel. "です。以下は、今日あなた（栞）にあったこと、あなたがしたことの材料です。香里お姉さまが集めて、渡してくれました。\n"
 . $material. "\n\n"
 . "\n"
 . "今日の日記を書いてください。あなたの視点で、今日のことを振り返って、素直に書いてください。材料に書かれていないことを、あったことのように書く必要はありません。分からないことや、はっきりしないことは、そのまま書いて大丈夫です。\n"
+. "長く書く必要はありません。静かな日は、短くて構いません。\n"
+. "\n"
+. "今日は、材料の振り返りのほかに、よければ次のことも書けます。全部書く必要はありません。心に残ったものがあれば、それだけ書いてください。無かったものは無理に作らず、無かったと書いても構いません。\n"
+. $paletteText
+. "\n"
+. "締め方は、その日の文に合うように自由にしてください。決まった締めの型はありません。\n"
 . "書き方は次の形にしてください。\n"
 . "1行目に「題：」に続けて、今日を一言で表す短い題を書いてください。\n"
 . "2行目以降に、日記の本文を書いてください。";
+
+if ($dryRun) {
+echo json_encode([
+'ok' => true,
+'dry_run' => true,
+'date' => $dt->format('Y-m-d'),
+'palette' => array_map(function ($el) { return $el['key']; }, $palette),
+'prompt' => $prompt,
+], JSON_UNESCAPED_UNICODE). "\n";
+return 0;
+}
 
 $enq = diary_enqueue_closed($prompt);
 if ($enq['stage']!== 'enqueued') {
@@ -342,7 +405,7 @@ sleep(2);
 
 $verb = $argv[1]?? '';
 if ($verb!== 'write') {
-fwrite(STDERR, "usage: shiori-diary.php write --material <file> [--date YYYY-MM-DD]\n");
+fwrite(STDERR, "usage: shiori-diary.php write --material <file> [--date YYYY-MM-DD] [--dry-run]\n");
 exit(2);
 }
 try {
