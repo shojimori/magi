@@ -718,6 +718,10 @@ function shiori_topic_seed(): array
         }
         $bookLines = [];
         $newsLines = [];
+        $eventLines = [];
+        $animeLines = [];
+        $foodLines = [];
+        $detailLines = [];
         $count = 0;
         foreach ($items as $it) {
             if (!is_array($it)) {
@@ -730,6 +734,14 @@ function shiori_topic_seed(): array
             if (($it['kind'] ?? '') === 'news') {
                 $cat = trim((string) ($it['note'] ?? ''));
                 $newsLines[] = '・' . mb_substr($title, 0, 60) . ($cat !== '' ? '（' . mb_substr($cat, 0, 10) . '）' : '');
+            } elseif (($it['kind'] ?? '') === 'event') {
+                $when = trim((string) ($it['note'] ?? ''));
+                $eventLines[] = '・' . mb_substr($title, 0, 60) . ($when !== '' ? '（' . mb_substr($when, 0, 20) . '）' : '');
+            } elseif (($it['kind'] ?? '') === 'anime') {
+                $animeLines[] = '・' . mb_substr($title, 0, 60);
+            } elseif (($it['kind'] ?? '') === 'food') {
+                $area = trim((string) ($it['note'] ?? ''));
+                $foodLines[] = '・' . mb_substr($title, 0, 60) . ($area !== '' ? '（' . mb_substr($area, 0, 10) . '）' : '');
             } else {
                 $author = trim((string) ($it['author'] ?? ''));
                 $note = trim((string) ($it['note'] ?? ''));
@@ -742,8 +754,15 @@ function shiori_topic_seed(): array
                 }
                 $bookLines[] = $line;
             }
+            // 控え（詳細）は表の題名とは別に集める。相手に尋ねられた時だけ
+            // 少しずつ出すための材料で、表には出さない（出し方はプロンプトの
+            // 位置づけ文とペルソナに明記）。
+            $detail = trim((string) ($it['detail'] ?? ''));
+            if ($detail !== '') {
+                $detailLines[] = '控え『' . mb_substr($title, 0, 12) . '』: ' . mb_substr($detail, 0, 50);
+            }
             $count++;
-            if ($count >= 6) {
+            if ($count >= 7) {
                 break;
             }
         }
@@ -755,6 +774,18 @@ function shiori_topic_seed(): array
             $lines[] = '本の話題:';
             array_push($lines, ...$bookLines);
         }
+        if ($eventLines !== []) {
+            $lines[] = 'イベント:';
+            array_push($lines, ...$eventLines);
+        }
+        if ($animeLines !== []) {
+            $lines[] = 'アニメ:';
+            array_push($lines, ...$animeLines);
+        }
+        if ($foodLines !== []) {
+            $lines[] = '食べ物:';
+            array_push($lines, ...$foodLines);
+        }
         if ($newsLines !== []) {
             $lines[] = '時事:';
             array_push($lines, ...$newsLines);
@@ -762,6 +793,17 @@ function shiori_topic_seed(): array
         $text = implode("\n", $lines);
         if (mb_strlen($text) > SHIORI_SEED_TOTAL_CHARS) {
             $text = mb_substr($text, 0, SHIORI_SEED_TOTAL_CHARS);
+        } elseif ($detailLines !== []) {
+            $dHead = '尋ねられた時用の控え（聞かれるまで出さない）:';
+            if (mb_strlen($text) + 1 + mb_strlen($dHead) <= SHIORI_SEED_TOTAL_CHARS) {
+                $text .= "\n" . $dHead;
+                foreach ($detailLines as $dl) {
+                    if (mb_strlen($text) + 1 + mb_strlen($dl) > SHIORI_SEED_TOTAL_CHARS) {
+                        break;
+                    }
+                    $text .= "\n" . $dl;
+                }
+            }
         }
         return [$text, ['date' => $today, 'count' => $count]];
     } catch (Throwable $e) {
@@ -858,7 +900,7 @@ function shiori_build_prompt(string $body, string $history = '', string $seedTex
     if ($seedText !== '') {
         // 話題の種は雑談の材料として渡す。一覧の読み上げや全件への言及を
         // しないよう、使い方を添えて文脈側に置く（指示そのものにはしない）。
-        $contextParts[] = "【今日の話題の種】\n" . $seedText . "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。）";
+        $contextParts[] = "【今日の話題の種】\n" . $seedText . "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。持ち出す時は、まず題名や、自分が気になった一言だけを出してください。詳しいことは、相手が『それなんの話？』などと尋ねた時だけ、『控え』の内容から少しずつ出してください。尋ねられていない詳細を先出ししないでください。）";
     }
     if ($contextParts !== []) {
         $prompt = implode("\n", $contextParts) . "\n【指示】\n" . $prompt;
