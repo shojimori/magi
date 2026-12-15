@@ -1,0 +1,6 @@
+#!/bin/sh
+# wiki-lock — Wiki排他制御の共通窓口ラッパー。
+# 実行主体を専用ユーザー magiwiki に統一する（資格情報・状態・Wiki書き込み権限は
+# magiwiki に集約し、呼び出し側のユーザーからは直接書き込みできないようにする）。
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sudo -n -u magiwiki /usr/bin/env HOME=/var/magi/state/wiki-lock /usr/bin/php "$SCRIPT_DIR/wiki-lock.php" "$@"
