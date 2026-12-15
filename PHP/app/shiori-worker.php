@@ -96,6 +96,31 @@
 // として残す。審議モードでは、視点タスクの出力を「ワーカーの出力」と
 // 分かる形で材料に渡す。
 //
+// 派生Wikiと動的トークン予算（Mori決定＋知識限定審議 P0、2026-12-15）:
+// 知識Wiki（正本）から相手区分ごとに作った派生Wiki（生成は
+// shiori-wiki-build.php、規則と凝縮原稿は config/shiori-wiki）を、知識文脈の
+// 供給源とする。お客様・不明の区分には対外向け面（既定拒否、許可分だけ）を
+// 両経路で渡し、身内区分のローカル経路には身内向け面（凝縮）を渡す。身内
+// 区分の Codex 経路だけは従来の正本抽出（索引＋語一致2ページ）のまま。
+// 派生が読めない場合は正本へフォールバックせず知識なしで続ける
+// （fail-closed）。各ページは注入時に manifest のハッシュと照合し、承認が
+// 失効した版（本文が変わった版）は注入対象から外れる。
+// 大原則は二層: (i) モデルが読む短い固定指示（config/shiori-wiki/
+// principles.md、上限512トークン、全相手に安全な抽象文面のみ）を両経路の
+// プロンプトに常時含める。(ii) 権限・禁止・段階ロックはプログラム側が
+// 適用する（このファイルの区分ゲート・予算執行・送信前検査）。
+// ローカル経路では動的予算を執行する: 下位知識の予算
+//   K = max(0, min(経路別上限, 8192 − 固定入力 − 履歴・入力 − 生成予約
+//        − 安全余白))
+// （試行値: 会話の上限1024トークン、生成予約1024、安全余白256）。
+// トークン数はローカルLLMのトークナイザで実測し、組み立て後の最終
+// プロンプトを再計測して、超過したまま送らない（知識→種→履歴の順に
+// 落とし、それでも収まらなければ送信せず回答不能（文脈超過）とする）。
+// 大原則とペルソナは予算のために削らない。会話履歴は、相手区分が変わった
+// 場合に内部知識を含む過去の往復を持ち越さない（区分の再評価）。
+// 監査（task_enqueued）に knowledge_source / knowledge_tokens /
+// prompt_tokens / token_method / budget_k を残す。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -119,6 +144,12 @@ const SHIORI_HISTORY_TURNS = 3;        // 会話文脈に含める直近の往�
 const SHIORI_HISTORY_SIDE_CHARS = 400; // 会話文脈の1発言あたりの上限（文字）
 const SHIORI_HISTORY_TOTAL_CHARS = 2000; // 会話文脈全体の上限（文字）
 const SHIORI_SEED_TOTAL_CHARS = 700;   // 話題の種ブロック全体の上限（文字）
+const SHIORI_CONTEXT_LIMIT = 8192;     // ローカルLLMの文脈上限（トークン）
+const SHIORI_GEN_RESERVE = 1024;       // 生成予約（トークン、試行値）
+const SHIORI_SAFETY_MARGIN = 256;      // 安全余白（トークン、試行値）
+const SHIORI_KNOWLEDGE_CAP_CHAT = 1024; // 下位知識の経路別上限: 会話（トークン、試行値）
+const SHIORI_KNOWLEDGE_CAP_DELIB = 512; // 下位知識の経路別上限: 審議（トークン、試行値。審議は現行ではWiki抜粋を注入しないため、将来審議へ知識を足す場合の上限として保持する）
+const SHIORI_TOKEN_CHAR_RATIO = 0.85;  // トークナイザ不達時の保守的な推定（文字数→トークン数）
 
 function shiori_now_str(): string
 {
@@ -657,6 +688,227 @@ function shiori_load_persona(): array
     }
 }
 
+// ローカルLLMのトークナイザでトークン数を実測する（/api/generate の
+// prompt_eval_count。モデル本体のトークナイザによる数え方であり、計測の
+// 正本）。応答が得られない場合は null。
+function shiori_count_tokens_ollama(string $text): ?int
+{
+    if ($text === '') {
+        return 0;
+    }
+    try {
+        $payload = json_encode([
+            'model' => 'qwen4:35b-a3b-ud-q4-k-m',
+            'prompt' => $text,
+            'raw' => true,
+            'stream' => false,
+            'options' => ['num_predict' => 1, 'num_ctx' => 16384],
+        ], JSON_UNESCAPED_UNICODE);
+        if (!is_string($payload)) {
+            return null;
+        }
+        $ctx = stream_context_create(['http' => [
+            'method' => 'POST',
+            'header' => "Content-Type: application/json\r\n",
+            'content' => $payload,
+            'timeout' => 30,
+            'ignore_errors' => true,
+        ]]);
+        $url = 'http://' . MAGI_LOCAL_WORKER_HOST . ':' . MAGI_LOCAL_WORKER_PORT . '/api/generate';
+        $raw = @file_get_contents($url, false, $ctx);
+        if (!is_string($raw)) {
+            return null;
+        }
+        $j = json_decode($raw, true);
+        if (!is_array($j) || !isset($j['prompt_eval_count']) || !is_numeric($j['prompt_eval_count'])) {
+            return null;
+        }
+        return (int) $j['prompt_eval_count'];
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+// トークン数を測る。実測できれば 'ollama'、できなければ文字数からの
+// 保守的な推定 'estimate'（過小評価で超過を見逃さない側に倒す）。
+// 戻り値: ['tokens'=>int, 'method'=>'ollama'|'estimate']
+function shiori_measure_tokens(string $text): array
+{
+    $t = shiori_count_tokens_ollama($text);
+    if ($t !== null) {
+        return ['tokens' => $t, 'method' => 'ollama'];
+    }
+    return ['tokens' => (int) ceil(mb_strlen($text) * SHIORI_TOKEN_CHAR_RATIO), 'method' => 'estimate'];
+}
+
+// 大原則の固定指示（上位層 (i)）を読む。凝縮原稿と同じ置き場
+// （config/shiori-wiki/principles.md、香里の著述）から読み、版ハッシュを
+// 返す。内容は全相手に安全な抽象文面のみで、具体的な秘匿対象の名称は
+// 書かない。承認ハッシュ（rules.json の principles.approved_hash）と
+// 一致しない版は使わない（版管理ゲート）。読めない・未承認の場合は
+// 空を返し、監査に版が残らないことで分かるようにする。
+// 戻り値: [本文, 版ハッシュ（使わない場合はnull）]
+function shiori_load_principles(): array
+{
+    try {
+        $path = MAGI_SHIORI_WIKI_SRC_DIR . '/principles.md';
+        $content = @file_get_contents($path);
+        if (!is_string($content) || trim($content) === '') {
+            return ['', null];
+        }
+        $hash = hash('sha256', $content);
+        $rulesRaw = @file_get_contents(MAGI_SHIORI_WIKI_SRC_DIR . '/rules.json');
+        $rules = is_string($rulesRaw) ? json_decode($rulesRaw, true) : null;
+        $approved = is_array($rules) ? (string) ($rules['principles']['approved_hash'] ?? '') : '';
+        if ($approved === '' || !hash_equals($approved, $hash)) {
+            return ['', null];
+        }
+        return [trim($content), $hash];
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori principles stage=read class=' . get_class($e) . "\n");
+        return ['', null];
+    }
+}
+
+// 派生Wikiの規則（config/shiori-wiki/rules.json）。読めなければ null。
+function shiori_derived_rules(): ?array
+{
+    static $cache = false;
+    if ($cache !== false) {
+        return $cache;
+    }
+    $raw = @file_get_contents(MAGI_SHIORI_WIKI_SRC_DIR . '/rules.json');
+    $j = is_string($raw) ? json_decode($raw, true) : null;
+    $cache = is_array($j) ? $j : null;
+    return $cache;
+}
+
+// 相手区分が属する派生Wikiの面を返す（'internal' / 'external'）。
+// 規則ファイルの partner_classes を正とし、読めない場合は既定の対応
+// （身内=internal、それ以外=external＝狭い側）に落とす。
+function shiori_derived_face_for_class(string $partnerClass): string
+{
+    $rules = shiori_derived_rules();
+    if (is_array($rules)) {
+        foreach (($rules['faces'] ?? []) as $face => $fr) {
+            if (in_array($partnerClass, $fr['partner_classes'] ?? [], true)) {
+                return (string) $face;
+            }
+        }
+    }
+    return in_array($partnerClass, ['master', 'sister_kaori'], true) ? 'internal' : 'external';
+}
+
+// 派生Wikiの1面から、承認が有効なページだけを読む。各ページは manifest の
+// ハッシュと実ファイルで照合し、一致しない版（承認失効・改変）は注入対象
+// から外れる。面や manifest が読めない場合は空（知識なし。正本への
+// フォールバックはしない＝fail-closed）。
+// 戻り値: [ページ配列 [['file'=>, 'text'=>, 'tokens'=>int|null], ...],
+//         メタ ['source_commit'=>..., 'skipped'=>[...]]]
+function shiori_derived_pages(string $face): array
+{
+    $base = MAGI_SHIORI_WIKI_DIR . '/' . $face;
+    $raw = @file_get_contents($base . '/manifest.json');
+    if (!is_string($raw)) {
+        return [[], ['source_commit' => null, 'skipped' => ['manifest_missing']]];
+    }
+    $man = json_decode($raw, true);
+    if (!is_array($man) || ($man['face'] ?? '') !== $face) {
+        return [[], ['source_commit' => null, 'skipped' => ['manifest_invalid']]];
+    }
+    $pages = [];
+    $skipped = [];
+    foreach (($man['pages'] ?? []) as $p) {
+        $file = basename((string) ($p['file'] ?? ''));
+        if ($file === '' || ($p['approval'] ?? '') !== 'approved') {
+            $skipped[] = $file . ':not_approved';
+            continue;
+        }
+        $content = @file_get_contents($base . '/' . $file);
+        if (!is_string($content)) {
+            $skipped[] = $file . ':missing';
+            continue;
+        }
+        if (!hash_equals((string) ($p['sha256'] ?? ''), hash('sha256', $content))) {
+            $skipped[] = $file . ':hash_mismatch';
+            continue;
+        }
+        $pages[] = [
+            'file' => $file,
+            'text' => $content,
+            'tokens' => isset($p['tokens']) && is_numeric($p['tokens']) ? (int) $p['tokens'] : null,
+        ];
+    }
+    return [$pages, ['source_commit' => $man['source_commit'] ?? null, 'skipped' => $skipped]];
+}
+
+// 正本（知識Wiki）からの従来抽出: 索引の抜粋と、指示文の語と一致した
+// ページ（最大2件）の抜粋。身内区分の Codex 経路でのみ使う（従来どおり）。
+// ペルソナWikiは知識添付の対象に絶対に含めない。
+// 戻り値: [ブロック文字列, 添付したファイル名の配列]
+function shiori_master_knowledge(string $body): array
+{
+    $used = [];
+    $block = '';
+    try {
+        $dir = MAGI_WIKI_DIR;
+        $index = @file_get_contents($dir . '/index.md');
+        if (is_string($index) && $index !== '') {
+            $block .= mb_substr($index, 0, 2500) . "\n";
+            $used[] = 'index.md';
+        }
+        $terms = [];
+        if (preg_match_all('/[A-Za-z0-9]{3,}/', $body, $m)) {
+            foreach ($m[0] as $t) {
+                $terms[mb_strtolower($t)] = true;
+            }
+        }
+        if (preg_match_all('/[\p{Han}\p{Katakana}ー]{2,}/u', $body, $m)) {
+            foreach ($m[0] as $t) {
+                $terms[$t] = true;
+            }
+        }
+        $terms = array_keys($terms);
+        if ($terms !== []) {
+            $personaDir = realpath(MAGI_PERSONA_WIKI_DIR);
+            $scored = [];
+            foreach (glob($dir . '/*.md') ?: [] as $f) {
+                $rp = realpath($f);
+                if ($personaDir !== false && $rp !== false && str_starts_with($rp, $personaDir . '/')) {
+                    continue;
+                }
+                $name = basename($f);
+                if ($name === 'index.md') {
+                    continue;
+                }
+                $content = @file_get_contents($f);
+                if (!is_string($content) || $content === '') {
+                    continue;
+                }
+                $hay = $name . "\n" . mb_substr($content, 0, 20000);
+                $score = 0;
+                foreach ($terms as $t) {
+                    if (mb_stripos($hay, $t) !== false) {
+                        $score++;
+                    }
+                }
+                if ($score > 0) {
+                    $scored[] = [$score, $name, $content];
+                }
+            }
+            usort($scored, fn($a, $b) => $b[0] <=> $a[0] ?: strcmp($a[1], $b[1]));
+            foreach (array_slice($scored, 0, 2) as [, $name, $content]) {
+                $block .= "\n--- wiki/" . $name . " ---\n" . mb_substr($content, 0, 3000) . "\n";
+                $used[] = $name;
+            }
+        }
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori knowledge stage=read class=' . get_class($e) . "\n");
+        return ['', []];
+    }
+    return [$block, $used];
+}
+
 // 運用者アカウント名（WebUI設定の username。index.php の is_operator と
 // 同じ正本を読む）。読めない場合は既定の 'magi'。
 function shiori_operator_username(): string
@@ -722,10 +974,20 @@ function shiori_partner_label(string $class, bool $short = false): string
 // 最大 SHIORI_HISTORY_TURNS 件を取り、時系列に並べ替えて返す。各発言は
 // SHIORI_HISTORY_SIDE_CHARS 文字、全体は SHIORI_HISTORY_TOTAL_CHARS
 // 文字を上限とし、超過分は古い往復から落とす。要約はしない。
+// 相手区分の再評価（知識限定審議 P0）: $currentClass が与えられた場合、
+// 過去の往復は「今の区分で見てよい区分」のものだけを持ち越す。身内
+// （御主人・姉）は互いに共有し、お客様・不明は自区分だけとする。内部知識
+// を含む往復が、区分の変わった相手へそのまま渡ることを防ぐためである。
 // 読み取りに失敗した場合は文脈なしで続行する（文脈の取得失敗で指示を
 // 失敗にしない）。戻り値: [文脈ブロック（無ければ空文字）, 含めた往復数]
-function shiori_conversation_context(PDO $db, int $chatId): array
+function shiori_conversation_context(PDO $db, int $chatId, string $currentClass = ''): array
 {
+    $allowedClasses = match ($currentClass) {
+        'master', 'sister_kaori' => ['master', 'sister_kaori'],
+        'customer' => ['customer'],
+        'unknown' => ['unknown'],
+        default => null, // 区分未指定時は従来どおり絞らない
+    };
     try {
         $st = $db->prepare("SELECT project_id FROM chat WHERE id=?");
         $st->execute([$chatId]);
@@ -736,21 +998,31 @@ function shiori_conversation_context(PDO $db, int $chatId): array
         }
         // 発言者ラベルは、各チャットの指示レコード（username / origin）から
         // 入口の事実として決める（本文の推測では決めない）。
-        $st = $db->prepare("SELECT c.message AS message, c.answer AS answer, i.username AS ins_username, i.origin AS ins_origin FROM chat c LEFT JOIN shiori_instructions i ON i.chat_id = c.id WHERE c.project_id=? AND c.id<? AND c.state='done' AND c.answer IS NOT NULL AND c.answer<>'' ORDER BY c.id DESC LIMIT " . SHIORI_HISTORY_TURNS);
+        // 区分で絞る場合は、絞った後に SHIORI_HISTORY_TURNS 件を確保できる
+        // よう多めに取る。
+        $fetchLimit = $allowedClasses === null ? SHIORI_HISTORY_TURNS : SHIORI_HISTORY_TURNS * 2;
+        $st = $db->prepare("SELECT c.message AS message, c.answer AS answer, i.username AS ins_username, i.origin AS ins_origin FROM chat c LEFT JOIN shiori_instructions i ON i.chat_id = c.id WHERE c.project_id=? AND c.id<? AND c.state='done' AND c.answer IS NOT NULL AND c.answer<>'' ORDER BY c.id DESC LIMIT " . $fetchLimit);
         $st->execute([(int) $projectId, $chatId]);
         $rows = array_reverse($st->fetchAll(PDO::FETCH_ASSOC));
         $st->closeCursor();
         $turns = [];
         foreach ($rows as $r) {
-            $label = shiori_partner_label(shiori_partner_class(
+            $rowClass = shiori_partner_class(
                 isset($r['ins_username']) ? (string) $r['ins_username'] : null,
                 isset($r['ins_origin']) ? (string) $r['ins_origin'] : null
-            ), true);
+            );
+            if ($allowedClasses !== null && !in_array($rowClass, $allowedClasses, true)) {
+                continue; // 今の区分では持ち越さない往復
+            }
+            $label = shiori_partner_label($rowClass, true);
             $turns[] = [
                 $label,
                 mb_substr(trim((string) $r['message']), 0, SHIORI_HISTORY_SIDE_CHARS),
                 mb_substr(trim((string) $r['answer']), 0, SHIORI_HISTORY_SIDE_CHARS),
             ];
+        }
+        if (count($turns) > SHIORI_HISTORY_TURNS) {
+            $turns = array_slice($turns, -SHIORI_HISTORY_TURNS);
         }
         $render = static function (array $ts): string {
             $lines = [];
@@ -917,105 +1189,196 @@ function shiori_topic_seed(): array
 }
 
 // プロンプトを組み立てる: [ペルソナ（ペルソナWikiから固定文）]＋
-// [共有知識（Wiki）の文脈]＋[今日の話題の種（任意）]＋
+// [今の相手]＋[大原則（固定指示）]＋[知識の文脈]＋[今日の話題の種（任意）]＋
 // [指示（これまでの会話＋今回の発言）]。
 // 会話の文脈（$history）があれば、指示の前に「これまでの会話」として
 // 置き、今回の発言と分けて示す。無ければ従来どおり指示のみ。
-// 知識の文脈は知識Wiki（MAGI_WIKI_DIR）からのみ作る。読み取り専用・
-// 上限付き・決定的な簡易抽出: 索引の抜粋と、指示文の語と一致したページ
-// （最大2件）の抜粋を添付する。ペルソナWiki（MAGI_PERSONA_WIKI_DIR）は
-// 知識添付の対象に絶対に含めない（置き場所が別であることに加え、抽出時
-// にも実パスで明示的に除外する）。
-// Wiki が読めない場合は文脈なしで続行する（知識の取得失敗で指示を失敗に
-// しない）。戻り値: [プロンプト全体, 添付したWikiファイル名の配列,
-// ペルソナの版ハッシュ（読めない場合はnull）]
-function shiori_build_prompt(string $body, string $history = '', string $seedText = '', string $partnerClass = 'unknown'): array
+//
+// 知識の供給源は相手区分と経路で決まる（プログラム側の強制制御）:
+// お客様・不明 → 派生Wikiの対外向け面（両経路。既定拒否）
+// 身内 × ローカル経路 → 派生Wikiの身内向け面（凝縮）
+// 身内 × Codex 経路 → 正本からの従来抽出（索引＋語一致2ページ）
+// 派生が読めない・承認済みページが無い場合は知識なしで続ける
+// （正本へフォールバックしない）。大原則（principles.md）は区分・経路に
+// よらず常時含める固定文であり、派生Wikiの選択対象ではない。
+//
+// ローカル経路では動的トークン予算を執行する（審議 P0）: 固定入力
+// （ペルソナ＋大原則＋相手表示）と履歴・入力を実測し、下位知識の予算
+// K = max(0, min(会話上限, 8192 − 固定 − 入力 − 生成予約 − 安全余白))
+// の範囲で派生ページを規則順に選ぶ。組み立て後に最終プロンプトを再計測
+// し、上限（8192 − 安全余白）を超える場合は知識ページ→話題の種→履歴
+// （古い順）の順に落として組み直し、それでも収まらなければ
+// meta.overflow=true を返して送信させない（呼び出し側が回答不能
+// （文脈超過）とする）。ペルソナと大原則は予算のために削らない。
+// 戻り値: [プロンプト全体, 添付した知識ファイル名の配列, ペルソナの版
+// ハッシュ, メタ情報（knowledge_source / knowledge_tokens / prompt_tokens
+// / token_method / budget_k / overflow / principles）]
+function shiori_build_prompt(string $body, string $history = '', string $seedText = '', string $partnerClass = 'unknown', string $route = 'codex'): array
 {
-    [$persona, $personaVersion] = shiori_load_persona();
-    $used = [];
-    $block = '';
-    try {
-        $dir = MAGI_WIKI_DIR;
-        $index = @file_get_contents($dir . '/index.md');
-        if (is_string($index) && $index !== '') {
-            $block .= mb_substr($index, 0, 2500) . "\n";
-            $used[] = 'index.md';
-        }
-        // 指示文から検索語を作る（英数語は3文字以上、漢字・カタカナの連なりは2文字以上）。
-        $terms = [];
-        if (preg_match_all('/[A-Za-z0-9]{3,}/', $body, $m)) {
-            foreach ($m[0] as $t) {
-                $terms[mb_strtolower($t)] = true;
-            }
-        }
-        if (preg_match_all('/[\p{Han}\p{Katakana}ー]{2,}/u', $body, $m)) {
-            foreach ($m[0] as $t) {
-                $terms[$t] = true;
-            }
-        }
-        $terms = array_keys($terms);
-        if ($terms !== []) {
-            $personaDir = realpath(MAGI_PERSONA_WIKI_DIR);
-            $scored = [];
-            foreach (glob($dir . '/*.md') ?: [] as $f) {
-                // ペルソナWiki配下のファイルは知識として添付しない。
-                $rp = realpath($f);
-                if ($personaDir !== false && $rp !== false && str_starts_with($rp, $personaDir . '/')) {
-                    continue;
-                }
-                $name = basename($f);
-                if ($name === 'index.md') {
-                    continue;
-                }
-                $content = @file_get_contents($f);
-                if (!is_string($content) || $content === '') {
-                    continue;
-                }
-                $hay = $name . "\n" . mb_substr($content, 0, 20000);
-                $score = 0;
-                foreach ($terms as $t) {
-                    if (mb_stripos($hay, $t) !== false) {
-                        $score++;
-                    }
-                }
-                if ($score > 0) {
-                    $scored[] = [$score, $name, $content];
-                }
-            }
-            usort($scored, fn($a, $b) => $b[0] <=> $a[0] ?: strcmp($a[1], $b[1]));
-            foreach (array_slice($scored, 0, 2) as [, $name, $content]) {
-                $block .= "\n--- wiki/" . $name . " ---\n" . mb_substr($content, 0, 3000) . "\n";
-                $used[] = $name;
-            }
-        }
-    } catch (Throwable $e) {
-        fwrite(STDERR, 'shiori knowledge stage=read class=' . get_class($e) . "\n");
-        $block = '';
-        $used = [];
-    }
-    $prompt = $body;
-    if ($history !== '') {
-        $prompt = "【これまでの会話】\n" . $history . "\n\n【今回の発言】\n" . $body;
-    }
-    $contextParts = [];
-    if ($block !== '') {
-        $contextParts[] = "【共有知識（Wiki）】\n" . $block;
-    }
-    if ($seedText !== '') {
-        // 話題の種は雑談の材料として渡す。一覧の読み上げや全件への言及を
-        // しないよう、使い方を添えて文脈側に置く（指示そのものにはしない）。
-        $contextParts[] = "【今日の話題の種】\n" . $seedText . "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。持ち出す時は、まず題名や、自分が気になった一言だけを出してください。詳しいことは、相手が『それなんの話？』などと尋ねた時だけ、『控え』の内容から少しずつ出してください。尋ねられていない詳細を先出ししないでください。）";
-    }
-    if ($contextParts !== []) {
-        $prompt = implode("\n", $contextParts) . "\n【指示】\n" . $prompt;
-    }
-    // 今の相手は入口の事実として、区分だけを渡す（印や判定の仕組みは
-    // 渡さない。彼女の応答・文面にも出させない前提はペルソナ側に置く）。
-    $prompt = "【今の相手】\n" . shiori_partner_label($partnerClass) . "\n\n" . $prompt;
-    if ($persona !== '') {
-        $prompt = "【ペルソナ】\n" . $persona . "\n\n" . $prompt;
-    }
-    return [$prompt, $used, $personaVersion];
+[$persona, $personaVersion] = shiori_load_persona();
+[$principles, $principlesVersion] = shiori_load_principles();
+$meta = [
+'knowledge_source' => 'none',
+'knowledge_tokens' => null,
+'prompt_tokens' => null,
+'token_method' => null,
+'budget_k' => null,
+'overflow' => false,
+'principles' => $principlesVersion,
+];
+$used = [];
+
+// 固定セグメント（予算で削らない）: ペルソナ＋今の相手＋大原則。
+$fixedSeg = '';
+if ($persona!== '') {
+$fixedSeg.= "\n". $persona. "\n\n";
+}
+$fixedSeg.= "\n". shiori_partner_label($partnerClass). "\n\n";
+if ($principles!== '') {
+$fixedSeg.= "\n". $principles. "\n\n";
+}
+
+// 知識セグメントの候補を決める。
+$isExternalClass = in_array($partnerClass, ['customer', 'unknown'], true);
+$useDerived = $isExternalClass || $route === 'local';
+$derivedPages = [];
+$selectedPages = [];
+$knowledgeBlock = '';
+if ($useDerived) {
+$face = shiori_derived_face_for_class($partnerClass);
+$meta['knowledge_source'] = 'derived:'. $face;
+[$derivedPages, $dmeta] = shiori_derived_pages($face);
+$meta['derived_source_commit'] = $dmeta['source_commit'];
+if (($dmeta['skipped']?? [])!== []) {
+$meta['derived_skipped'] = $dmeta['skipped'];
+}
+} else {
+[$knowledgeBlock, $used] = shiori_master_knowledge($body);
+$meta['knowledge_source'] = 'master';
+}
+
+$seedSeg = static function (string $seed): string {
+if ($seed === '') {
+return '';
+}
+// 話題の種は雑談の材料として渡す。一覧の読み上げや全件への言及を
+// しないよう、使い方を添えて文脈側に置く（指示そのものにはしない）。
+return "\n". $seed. "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。持ち出す時は、まず題名や、自分が気になった一言だけを出してください。詳しいことは、相手が『それなんの話？』などと尋ねた時だけ、『控え』の内容から少しずつ出してください。尋ねられていない詳細を先出ししないでください。）";
+};
+$instructionSeg = static function (string $hist) use ($body): string {
+if ($hist!== '') {
+return "\n". $hist. "\n\n\n". $body;
+}
+return $body;
+};
+$knowledgeSeg = static function (array $pages, string $block): string {
+if ($pages!== []) {
+$s = '';
+foreach ($pages as $p) {
+$s.= "\n--- 派生Wiki/". $p['file']. " ---\n". $p['text']. "\n";
+}
+return "\n". $s;
+}
+if ($block!== '') {
+return "\n". $block;
+}
+return '';
+};
+$assemble = static function (array $pages, string $block, string $seed, string $hist) use ($fixedSeg, $seedSeg, $instructionSeg, $knowledgeSeg): string {
+$parts = [];
+$k = $knowledgeSeg($pages, $block);
+if ($k!== '') {
+$parts[] = $k;
+}
+$sd = $seedSeg($seed);
+if ($sd!== '') {
+$parts[] = $sd;
+}
+$prompt = $instructionSeg($hist);
+if ($parts!== []) {
+$prompt = implode("\n", $parts). "\n\n". $prompt;
+}
+return $fixedSeg. $prompt;
+};
+
+if ($route!== 'local') {
+// Codex 経路: 量的上限は経路固有（文脈が大きい）ため執行しない。
+// 派生面は承認済みページをすべて渡す（対外向けは許可分だけであり
+// 小さいことが前提）。
+if ($useDerived) {
+$selectedPages = $derivedPages;
+$kt = 0;
+foreach ($selectedPages as $p) {
+$kt += $p['tokens']?? 0;
+$used[] = 'derived:'. $p['file'];
+}
+$meta['knowledge_tokens'] = $kt;
+}
+return [$assemble($selectedPages, $knowledgeBlock, $seedText, $history), $used, $personaVersion, $meta];
+}
+
+// ローカル経路: 動的予算。
+$fixedM = shiori_measure_tokens($fixedSeg);
+$inputM = shiori_measure_tokens($instructionSeg($history). $seedSeg($seedText));
+$budgetK = max(0, min(
+SHIORI_KNOWLEDGE_CAP_CHAT,
+SHIORI_CONTEXT_LIMIT - $fixedM['tokens'] - $inputM['tokens'] - SHIORI_GEN_RESERVE - SHIORI_SAFETY_MARGIN
+));
+$meta['budget_k'] = $budgetK;
+// ページのトークン数は生成時の manifest の実測値を正とする。無い
+// ページはここで実測する。
+$cum = 0;
+foreach ($derivedPages as $p) {
+if ($p['tokens'] === null) {
+$pm = shiori_measure_tokens($p['text']);
+$p['tokens'] = $pm['tokens'];
+}
+if ($cum + $p['tokens'] <= $budgetK) {
+$selectedPages[] = $p;
+$cum += $p['tokens'];
+$used[] = 'derived:'. $p['file'];
+}
+}
+$meta['knowledge_tokens'] = $cum;
+$curSeed = $seedText;
+$curHistory = $history;
+$prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
+// 最終量検査: 組み立て後のプロンプト全体を再計測し、超過したまま
+// 送らない。落とす順序は 知識ページ（末尾から）→話題の種→履歴
+// （古い往復から）。固定入力（ペルソナ・大原則）は削らない。
+while (true) {
+$m = shiori_measure_tokens($prompt);
+$meta['prompt_tokens'] = $m['tokens'];
+$meta['token_method'] = $m['method'];
+if ($m['tokens'] <= SHIORI_CONTEXT_LIMIT - SHIORI_SAFETY_MARGIN) {
+break;
+}
+if ($selectedPages!== []) {
+$drop = array_pop($selectedPages);
+$meta['knowledge_tokens'] -= $drop['tokens']?? 0;
+array_pop($used);
+$prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
+continue;
+}
+if ($curSeed!== '') {
+$curSeed = '';
+$prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
+continue;
+}
+if ($curHistory!== '') {
+$lines = explode("\n", $curHistory);
+// 1往復は2行（相手の発言＋栞の返事）。古いものから落とす。
+array_splice($lines, 0, min(2, count($lines)));
+$curHistory = implode("\n", $lines);
+$prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
+continue;
+}
+// 固定入力と今回の発言だけで上限を超える: 知識ゼロでも解けない
+// ため、送信しない（呼び出し側が回答不能（文脈超過）とする）。
+$meta['overflow'] = true;
+break;
+}
+return [$prompt, $used, $personaVersion, $meta];
 }
 
 // タスクを daemon 経由で投入する。$mode は 'closed'（ローカルLLM）か
@@ -1189,7 +1552,12 @@ function shiori_delib_step_label(string $step): string
 
 // 審議の各ステップのプロンプトを組み立てる: [ペルソナ（ペルソナWikiから
 // 固定文）]＋[統括手順（共有知識）]＋[議題とステップ固有の材料・指示]。
-function shiori_delib_build_prompt(string $step, string $body, array $delib, string $persona, string $orch, string $partnerClass = 'master'): string
+// $trimLevel は材料の切り詰め段階（0=通常、1=縮小、2=最小）。呼び出し側が
+// 組み立て後のトークン数を実測し、上限を超える場合に段階を上げて組み直す。
+// 切り詰めは材料側から行い（第1ラウンド抜粋→第2ラウンド抜粋の順）、
+// 統合の第2ラウンド最終主張は視点ごとの下限（冒頭＋末尾の抜粋）を残す。
+// ペルソナ・手順・議題は切り詰めの対象にしない。
+function shiori_delib_build_prompt(string $step, string $body, array $delib, string $persona, string $orch, string $partnerClass = 'master', int $trimLevel = 0): string
 {
     $prompt = '';
     if ($persona !== '') {
@@ -1209,13 +1577,15 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
         if (str_starts_with($step, 'r1-')) {
             $prompt .= '上記の議題について、あなたの視点の立場を徹底して検討してください。議題に合わせて自分の立場を具体化し、論点ごとに賛否と根拠（根拠タグ[数値][事例][論理][不在の推定]と確度A〜D）を示してください。不確かな数値は仮説と明記し、証明できない点はその旨と推定根拠を示してください。これは第1ラウンドの主張です。検討は手短に済ませ、回答本文を優先して、1500字以内で述べてください。';
         } else {
+            $ownCap = [1400, 900, 550][$trimLevel] ?? 1400;
+            $otherCap = [700, 420, 220][$trimLevel] ?? 700;
             $own = (string) ($delib['r1'][$idx] ?? '');
-            $prompt .= "【自分の第1ラウンドの主張】\n" . mb_substr($own, 0, 1400) . "\n\n【他の視点の主張（抜粋）】\n（以下は、MAGIワーカー（ローカルLLMの視点タスク）の出力です。）\n";
+            $prompt .= "【自分の第1ラウンドの主張】\n" . mb_substr($own, 0, $ownCap) . "\n\n【他の視点の主張（抜粋）】\n（以下は、MAGIワーカー（ローカルLLMの視点タスク）の出力です。）\n";
             foreach ($vps as $j => $ovp) {
                 if ($j === $idx) {
                     continue;
                 }
-                $prompt .= '― ' . $ovp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, 700) . "\n\n";
+                $prompt .= '― ' . $ovp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, $otherCap) . "\n\n";
             }
             $prompt .= '他の視点の主張を踏まえ、反論と修正案を出してください。同意できる点は認め、自分の立場を更新した最終主張を示してください。根拠タグと確度は維持し、検討は手短に済ませ、回答本文を優先して、1500字以内で述べてください。これは第2ラウンド（反論・修正）です。';
         }
@@ -1224,21 +1594,33 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
     // integrate: 統括者として票決整理と統合案を作る。
     // ローカルLLMの文脈上限（8192トークン）に収めるため、材料は第2ラウンドの
     // 最終主張を主とし、第1ラウンドは要点の抜粋に留める。初回の統合が
-    // 空振りした場合は integrate_retry でさらに切り詰める。
-    $retry = !empty($delib['integrate_retry']);
-    $r1Cap = $retry ? 150 : 250;
-    $r2Cap = $retry ? 600 : 1000;
+    // 空振りした場合は integrate_retry でさらに切り詰める（切り詰め段階は
+    // 少なくとも1から始める）。必須保持情報（各視点の最終票・条件付き賛成の
+    // 条件・反対理由と少数意見・結論を覆し得る反例・未確定事項）は落とさ
+    // ない: 段階2でも第2ラウンドは視点ごとに冒頭＋末尾の抜粋を残し、
+    // 統合の指示文でも保持を明示する。
+    $level = max($trimLevel, !empty($delib['integrate_retry']) ? 1 : 0);
+    $r1Cap = [250, 150, 0][$level] ?? 250;
+    $r2Cap = [1000, 750, 540][$level] ?? 1000;
+    $excerptR2 = static function (string $t) use ($level, $r2Cap): string {
+        if ($level >= 2 && mb_strlen($t) > $r2Cap) {
+            return mb_substr($t, 0, 320) . "\n（中略）\n" . mb_substr($t, -220);
+        }
+        return mb_substr($t, 0, $r2Cap);
+    };
     $prompt .= "【審議の材料】\n（以下は、MAGIワーカー（ローカルLLMの視点タスク）の出力です。）\n\n";
-    $prompt .= "【第1ラウンドの主張（抜粋）】\n";
-    foreach ($vps as $j => $vp) {
-        $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, $r1Cap) . "\n\n";
+    if ($r1Cap > 0) {
+        $prompt .= "【第1ラウンドの主張（抜粋）】\n";
+        foreach ($vps as $j => $vp) {
+            $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, $r1Cap) . "\n\n";
+        }
     }
     $prompt .= "【第2ラウンドの最終主張】\n";
     foreach ($vps as $j => $vp) {
-        $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r2'][$j] ?? ''), 0, $r2Cap) . "\n\n";
+        $prompt .= '― ' . $vp['label'] . "\n" . $excerptR2((string) ($delib['r2'][$j] ?? '')) . "\n\n";
     }
     $requesterPhrase = $partnerClass === 'master' ? 'ご主人様への最終回答として' : '議題の提示者への最終回答として';
-    $prompt .= 'あなたは統括者です。論点ごとに3視点の賛否を整理し、多数決を取ってください（割れた論点は票数と理由を明示し、同点の場合はハイブリッド案や再判定を結論にしてください）。そのうえで統合案を作成し、少数意見の懸念も残してください。' . $requesterPhrase . '、そのまま提示できる形で書いてください。検討は手短に済ませ、回答本文を優先し、2000字以内でまとめてください。';
+    $prompt .= 'あなたは統括者です。論点ごとに3視点の賛否を整理し、多数決を取ってください（割れた論点は票数と理由を明示し、同点の場合はハイブリッド案や再判定を結論にしてください）。そのうえで統合案を作成し、少数意見の懸念も残してください。各視点の最終的な賛否、条件付き賛成の場合はその条件、反対理由、未確定事項は、材料にある限り落とさないでください。' . $requesterPhrase . '、そのまま提示できる形で書いてください。検討は手短に済ませ、回答本文を優先し、2000字以内でまとめてください。';
     return $prompt;
 }
 
@@ -1321,7 +1703,34 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
         }
         $step = $steps[$stepIdx];
         if (empty($delib['current_task_id'])) {
-            $prompt = shiori_delib_build_prompt($step, $body, $delib, $persona, $orch, $partnerClass);
+            // 送信前検査（審議 P0）: 組み立てたプロンプトを実測し、上限を
+            // 超える場合は材料の切り詰め段階を上げて組み直す。ペルソナ・
+            // 手順・議題は削らない。最も切り詰めても収まらなければ、その
+            // 段は送信せず回答不能（文脈超過）とする。
+            $prompt = '';
+            $promptTokens = null;
+            $tokenMethod = null;
+            $trimLevel = 0;
+            $overBudget = false;
+            for ($lvl = 0; $lvl <= 2; $lvl++) {
+                $prompt = shiori_delib_build_prompt($step, $body, $delib, $persona, $orch, $partnerClass, $lvl);
+                $m = shiori_measure_tokens($prompt);
+                $promptTokens = $m['tokens'];
+                $tokenMethod = $m['method'];
+                $trimLevel = $lvl;
+                if ($m['tokens'] <= SHIORI_CONTEXT_LIMIT - SHIORI_SAFETY_MARGIN) {
+                    break;
+                }
+                if ($lvl === 2) {
+                    $overBudget = true;
+                }
+            }
+            if ($overBudget) {
+                shiori_finish_unanswerable($db, $row, 'context_overflow', $actor, ['step' => $step, 'detail' => 'prompt_over_budget', 'prompt_tokens' => $promptTokens]);
+                shiori_notify_updated((int) $row['chat_id']);
+                echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => 'context_overflow', 'step' => $step, 'detail' => 'prompt_over_budget'], JSON_UNESCAPED_UNICODE) . "\n";
+                return 0;
+            }
             $r = shiori_enqueue_closed($prompt);
             if ($r['stage'] === 'not_sent') {
                 if ((int) $row['attempts'] >= SHIORI_ENQUEUE_MAX_ATTEMPTS && empty($delib['subtasks'])) {
@@ -1345,7 +1754,7 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
             $delib['current_task_id'] = $taskId;
             $delib['subtasks'][] = $taskId;
             $row['task_id'] = $taskId;
-            shiori_delib_save($db, $row, $delib, $actor, 'deliberation_task_enqueued', ['step' => $step, 'task_id' => $taskId, 'persona' => $personaVersion]);
+            shiori_delib_save($db, $row, $delib, $actor, 'deliberation_task_enqueued', ['step' => $step, 'task_id' => $taskId, 'persona' => $personaVersion, 'prompt_tokens' => $promptTokens, 'token_method' => $tokenMethod, 'trim_level' => $trimLevel]);
             if (time() - $runStart >= SHIORI_DELIB_RUN_BUDGET_SECONDS) {
                 echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'deliberating', 'step' => $step, 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
                 return 0;
@@ -1502,14 +1911,13 @@ function shiori_cmd_run(): int
     if (empty($row['task_id'])) {
         // 今の相手の区分は入口の事実（username / origin）だけで決める。
         $partnerClass = shiori_partner_class($row['username'] ?? null, $row['origin'] ?? null);
-        [$historyBlock, $historyTurns] = shiori_conversation_context($db, (int) $row['chat_id']);
-        [$seedText, $seedInfo] = shiori_topic_seed();
-        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body'], $historyBlock, $seedText, $partnerClass);
         // 経路の決定（実験的導入）: 設定「栞のモデル」が 'codex' の場合のみ、
         // 会話の単発応答を open タスクとして Codex ワーカーへ回す。既定は
         // ローカル（closed）。クレジット安全停止中は Codex 経路を使わず
         // ローカルで応答し、その旨を監査（route_fallback）に残す（無言の
         // 切替にしない）。審議モードはこの分岐の対象外で常時ローカル。
+        // 経路はプロンプトの組み立て（知識の供給源とトークン予算が経路で
+        // 変わる）より前に決める。
         $route = shiori_model_setting();
         if ($route === 'codex' && shiori_codex_safe_stopped()) {
             $route = 'local';
@@ -1521,6 +1929,17 @@ function shiori_cmd_run(): int
                 try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
                 throw $e;
             }
+        }
+        [$historyBlock, $historyTurns] = shiori_conversation_context($db, (int) $row['chat_id'], $partnerClass);
+        [$seedText, $seedInfo] = shiori_topic_seed();
+        [$prompt, $knowledgeFiles, $personaVersion, $promptMeta] = shiori_build_prompt((string) $row['body'], $historyBlock, $seedText, $partnerClass, $route);
+        if (!empty($promptMeta['overflow'])) {
+            // 固定入力と今回の発言だけでローカルの文脈上限を超える。
+            // 超過したまま送らず、回答不能（文脈超過）とする（規定）。
+            shiori_finish_unanswerable($db, $row, 'context_overflow', $actor, ['route' => 'local', 'detail' => 'prompt_over_budget', 'prompt_tokens' => $promptMeta['prompt_tokens'], 'budget_k' => $promptMeta['budget_k']]);
+            shiori_notify_updated((int) $row['chat_id']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => 'context_overflow', 'detail' => 'prompt_over_budget'], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
         }
         if ($route === 'codex') {
             // Codex 経路は外部知識あり（Mori、2026-12-15）。ワーカーの外部
@@ -1552,7 +1971,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo, 'partner_class' => $partnerClass]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo, 'partner_class' => $partnerClass, 'knowledge_source' => $promptMeta['knowledge_source'], 'knowledge_tokens' => $promptMeta['knowledge_tokens'], 'prompt_tokens' => $promptMeta['prompt_tokens'], 'token_method' => $promptMeta['token_method'], 'budget_k' => $promptMeta['budget_k'], 'principles' => $promptMeta['principles']]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
