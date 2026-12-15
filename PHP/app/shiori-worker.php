@@ -79,6 +79,23 @@
 // 日記（shiori-diary.php）は対象外。シードは公開情報のみで、閉域の情報は
 // 含まない。シードを使った場合は監査（task_enqueued）に日付と件数を残す。
 //
+// 話し相手の識別（2026-12-15、Mori指示）: 相手が誰かを、本文の推測では
+// なく入口の事実からサーバー側で判定し、区分の事実だけをプロンプトに
+// 渡す。判定材料は shiori_instructions の username（WebUIのログイン
+// アカウント）と origin（投入経路）だけであり、本文の内容は一切使わない。
+//   origin='kaori-cli'（香里専用CLI shiori-kaori-post.php 経由）→ sister_kaori
+//   username = 運用者アカウント                              → master（御主人）
+//   それ以外の username                                       → customer（お客様）
+//   判定材料が無い                                            → unknown
+// 不明な経路は決して御主人扱いにしない（既定で落とす）。香里の印（origin）は
+// サーバー側のメタデータ（指示レコード・監査）だけにあり、チャット本文や
+// WebUI の表示には一切現れない。栞へ渡すのは区分の事実だけで、印そのものや
+// 判定の仕組みは渡さない。識別は入口の事実の伝達であって、権限の付与では
+// ない（お客様区分では内部情報に触れない既存の規律がそのまま効く）。
+// 判定した区分は監査（task_enqueued / deliberation_started）に partner_class
+// として残す。審議モードでは、視点タスクの出力を「ワーカーの出力」と
+// 分かる形で材料に渡す。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -218,6 +235,18 @@ function shiori_ensure_schema(PDO $db): void
     }
     if (!$hasDelib) {
         $db->exec("ALTER TABLE shiori_instructions ADD COLUMN delib_state TEXT");
+    }
+    // 話し相手の識別の投入経路（origin）も後付けの列のため、無ければ足す。
+    // 既定は 'webui'（WebUI受付）。香里専用CLIだけが 'kaori-cli' を書く。
+    $hasOrigin = false;
+    foreach ($db->query("PRAGMA table_info(shiori_instructions)")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        if (($c['name'] ?? '') === 'origin') {
+            $hasOrigin = true;
+            break;
+        }
+    }
+    if (!$hasOrigin) {
+        $db->exec("ALTER TABLE shiori_instructions ADD COLUMN origin TEXT NOT NULL DEFAULT 'webui'");
     }
 }
 
@@ -628,6 +657,66 @@ function shiori_load_persona(): array
     }
 }
 
+// 運用者アカウント名（WebUI設定の username。index.php の is_operator と
+// 同じ正本を読む）。読めない場合は既定の 'magi'。
+function shiori_operator_username(): string
+{
+    try {
+        $raw = @file_get_contents(MAGI_CONFIG_FILE);
+        if (is_string($raw) && $raw !== '') {
+            $cfg = json_decode($raw, true);
+            if (is_array($cfg) && isset($cfg['username']) && is_string($cfg['username']) && $cfg['username'] !== '') {
+                return $cfg['username'];
+            }
+        }
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori partner stage=config class=' . get_class($e) . "\n");
+    }
+    return 'magi';
+}
+
+// 話し相手の区分を入口の事実だけで判定する（本文は使わない）。
+// 戻り値: 'master'（御主人）/ 'sister_kaori'（姉・香里）/ 'customer'
+// （お客様）/ 'unknown'（不明。御主人扱いにしない）。
+function shiori_partner_class(?string $username, ?string $origin): string
+{
+    // 香里の印は投入経路（サーバー側メタデータ）だけが決める。本文側から
+    // この値を書く経路は存在しない。
+    if ($origin === 'kaori-cli') {
+        return 'sister_kaori';
+    }
+    $u = trim((string) $username);
+    if ($u === '') {
+        return 'unknown';
+    }
+    if ($u === shiori_operator_username()) {
+        return 'master';
+    }
+    return 'customer';
+}
+
+// 区分を栞へ渡すときの呼称。'worker' は会話の相手ではなく、審議モードで
+// タスク結果として届くワーカー出力の出所表示に使う区分。
+function shiori_partner_label(string $class, bool $short = false): string
+{
+    if ($short) {
+        return match ($class) {
+            'master' => '御主人',
+            'sister_kaori' => 'お姉さま',
+            'customer' => 'お客様',
+            'worker' => 'ワーカー',
+            default => '相手',
+        };
+    }
+    return match ($class) {
+        'master' => '御主人',
+        'sister_kaori' => '香里お姉さま（姉）',
+        'customer' => 'お客様',
+        'worker' => 'ワーカー',
+        default => '相手（どなたかは分かりません）',
+    };
+}
+
 // 同じプロジェクトの直近の往復を、会話の文脈として原文のまま取り出す。
 // 対象は完了済み（state='done'）で返事のあるチャット行のみ。新しい順に
 // 最大 SHIORI_HISTORY_TURNS 件を取り、時系列に並べ替えて返す。各発言は
@@ -645,21 +734,28 @@ function shiori_conversation_context(PDO $db, int $chatId): array
         if ($projectId === false || $projectId === null) {
             return ['', 0];
         }
-        $st = $db->prepare("SELECT message, answer FROM chat WHERE project_id=? AND id<? AND state='done' AND answer IS NOT NULL AND answer<>'' ORDER BY id DESC LIMIT " . SHIORI_HISTORY_TURNS);
+        // 発言者ラベルは、各チャットの指示レコード（username / origin）から
+        // 入口の事実として決める（本文の推測では決めない）。
+        $st = $db->prepare("SELECT c.message AS message, c.answer AS answer, i.username AS ins_username, i.origin AS ins_origin FROM chat c LEFT JOIN shiori_instructions i ON i.chat_id = c.id WHERE c.project_id=? AND c.id<? AND c.state='done' AND c.answer IS NOT NULL AND c.answer<>'' ORDER BY c.id DESC LIMIT " . SHIORI_HISTORY_TURNS);
         $st->execute([(int) $projectId, $chatId]);
         $rows = array_reverse($st->fetchAll(PDO::FETCH_ASSOC));
         $st->closeCursor();
         $turns = [];
         foreach ($rows as $r) {
+            $label = shiori_partner_label(shiori_partner_class(
+                isset($r['ins_username']) ? (string) $r['ins_username'] : null,
+                isset($r['ins_origin']) ? (string) $r['ins_origin'] : null
+            ), true);
             $turns[] = [
+                $label,
                 mb_substr(trim((string) $r['message']), 0, SHIORI_HISTORY_SIDE_CHARS),
                 mb_substr(trim((string) $r['answer']), 0, SHIORI_HISTORY_SIDE_CHARS),
             ];
         }
         $render = static function (array $ts): string {
             $lines = [];
-            foreach ($ts as [$m, $a]) {
-                $lines[] = '相手: ' . $m;
+            foreach ($ts as [$label, $m, $a]) {
+                $lines[] = $label . ': ' . $m;
                 $lines[] = '栞: ' . $a;
             }
             return implode("\n", $lines);
@@ -833,7 +929,7 @@ function shiori_topic_seed(): array
 // Wiki が読めない場合は文脈なしで続行する（知識の取得失敗で指示を失敗に
 // しない）。戻り値: [プロンプト全体, 添付したWikiファイル名の配列,
 // ペルソナの版ハッシュ（読めない場合はnull）]
-function shiori_build_prompt(string $body, string $history = '', string $seedText = ''): array
+function shiori_build_prompt(string $body, string $history = '', string $seedText = '', string $partnerClass = 'unknown'): array
 {
     [$persona, $personaVersion] = shiori_load_persona();
     $used = [];
@@ -913,6 +1009,9 @@ function shiori_build_prompt(string $body, string $history = '', string $seedTex
     if ($contextParts !== []) {
         $prompt = implode("\n", $contextParts) . "\n【指示】\n" . $prompt;
     }
+    // 今の相手は入口の事実として、区分だけを渡す（印や判定の仕組みは
+    // 渡さない。彼女の応答・文面にも出させない前提はペルソナ側に置く）。
+    $prompt = "【今の相手】\n" . shiori_partner_label($partnerClass) . "\n\n" . $prompt;
     if ($persona !== '') {
         $prompt = "【ペルソナ】\n" . $persona . "\n\n" . $prompt;
     }
@@ -1090,7 +1189,7 @@ function shiori_delib_step_label(string $step): string
 
 // 審議の各ステップのプロンプトを組み立てる: [ペルソナ（ペルソナWikiから
 // 固定文）]＋[統括手順（共有知識）]＋[議題とステップ固有の材料・指示]。
-function shiori_delib_build_prompt(string $step, string $body, array $delib, string $persona, string $orch): string
+function shiori_delib_build_prompt(string $step, string $body, array $delib, string $persona, string $orch, string $partnerClass = 'master'): string
 {
     $prompt = '';
     if ($persona !== '') {
@@ -1100,6 +1199,8 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
         $prompt .= "【統括手順（共有知識 magi-orchestration.md）】\n" . $orch . "\n\n";
     }
     $prompt .= "【議題】\n" . $body . "\n\n";
+    // 議題の提示者は入口の事実として渡す（区分だけ。仕組みは渡さない）。
+    $prompt .= "【議題の提示者】\n" . shiori_partner_label($partnerClass) . "\n\n";
     $vps = shiori_delib_viewpoints();
     if (str_starts_with($step, 'r1-') || str_starts_with($step, 'r2-')) {
         $idx = (int) substr($step, 3);
@@ -1109,7 +1210,7 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
             $prompt .= '上記の議題について、あなたの視点の立場を徹底して検討してください。議題に合わせて自分の立場を具体化し、論点ごとに賛否と根拠（根拠タグ[数値][事例][論理][不在の推定]と確度A〜D）を示してください。不確かな数値は仮説と明記し、証明できない点はその旨と推定根拠を示してください。これは第1ラウンドの主張です。検討は手短に済ませ、回答本文を優先して、1500字以内で述べてください。';
         } else {
             $own = (string) ($delib['r1'][$idx] ?? '');
-            $prompt .= "【自分の第1ラウンドの主張】\n" . mb_substr($own, 0, 1400) . "\n\n【他の視点の主張（抜粋）】\n";
+            $prompt .= "【自分の第1ラウンドの主張】\n" . mb_substr($own, 0, 1400) . "\n\n【他の視点の主張（抜粋）】\n（以下は、MAGIワーカー（ローカルLLMの視点タスク）の出力です。）\n";
             foreach ($vps as $j => $ovp) {
                 if ($j === $idx) {
                     continue;
@@ -1127,6 +1228,7 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
     $retry = !empty($delib['integrate_retry']);
     $r1Cap = $retry ? 150 : 250;
     $r2Cap = $retry ? 600 : 1000;
+    $prompt .= "【審議の材料】\n（以下は、MAGIワーカー（ローカルLLMの視点タスク）の出力です。）\n\n";
     $prompt .= "【第1ラウンドの主張（抜粋）】\n";
     foreach ($vps as $j => $vp) {
         $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, $r1Cap) . "\n\n";
@@ -1135,7 +1237,8 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
     foreach ($vps as $j => $vp) {
         $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r2'][$j] ?? ''), 0, $r2Cap) . "\n\n";
     }
-    $prompt .= 'あなたは統括者です。論点ごとに3視点の賛否を整理し、多数決を取ってください（割れた論点は票数と理由を明示し、同点の場合はハイブリッド案や再判定を結論にしてください）。そのうえで統合案を作成し、少数意見の懸念も残してください。ご主人様への最終回答として、そのまま提示できる形で書いてください。検討は手短に済ませ、回答本文を優先し、2000字以内でまとめてください。';
+    $requesterPhrase = $partnerClass === 'master' ? 'ご主人様への最終回答として' : '議題の提示者への最終回答として';
+    $prompt .= 'あなたは統括者です。論点ごとに3視点の賛否を整理し、多数決を取ってください（割れた論点は票数と理由を明示し、同点の場合はハイブリッド案や再判定を結論にしてください）。そのうえで統合案を作成し、少数意見の懸念も残してください。' . $requesterPhrase . '、そのまま提示できる形で書いてください。検討は手短に済ませ、回答本文を優先し、2000字以内でまとめてください。';
     return $prompt;
 }
 
@@ -1184,6 +1287,11 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
             $delib = $d;
         }
     }
+    // 議題の提示者の区分は入口の事実から決め、進行状態にも保持する
+    // （再開時に同じ区分で続けるため）。
+    $partnerClass = isset($delib['partner_class']) && is_string($delib['partner_class']) && $delib['partner_class'] !== ''
+        ? $delib['partner_class']
+        : shiori_partner_class($row['username'] ?? null, $row['origin'] ?? null);
     if ($delib === null) {
         $vps = shiori_delib_viewpoints();
         $delib = [
@@ -1194,8 +1302,9 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
             'r2' => [],
             'subtasks' => [],
             'current_task_id' => null,
+            'partner_class' => $partnerClass,
         ];
-        shiori_delib_save($db, $row, $delib, $actor, 'deliberation_started', ['viewpoints' => $delib['viewpoints']]);
+        shiori_delib_save($db, $row, $delib, $actor, 'deliberation_started', ['viewpoints' => $delib['viewpoints'], 'partner_class' => $partnerClass]);
     }
     [$persona, $personaVersion] = shiori_load_persona();
     $orch = shiori_load_orchestration();
@@ -1212,7 +1321,7 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
         }
         $step = $steps[$stepIdx];
         if (empty($delib['current_task_id'])) {
-            $prompt = shiori_delib_build_prompt($step, $body, $delib, $persona, $orch);
+            $prompt = shiori_delib_build_prompt($step, $body, $delib, $persona, $orch, $partnerClass);
             $r = shiori_enqueue_closed($prompt);
             if ($r['stage'] === 'not_sent') {
                 if ((int) $row['attempts'] >= SHIORI_ENQUEUE_MAX_ATTEMPTS && empty($delib['subtasks'])) {
@@ -1391,9 +1500,11 @@ function shiori_cmd_run(): int
         return shiori_run_deliberation($db, $row, $actor);
     }
     if (empty($row['task_id'])) {
+        // 今の相手の区分は入口の事実（username / origin）だけで決める。
+        $partnerClass = shiori_partner_class($row['username'] ?? null, $row['origin'] ?? null);
         [$historyBlock, $historyTurns] = shiori_conversation_context($db, (int) $row['chat_id']);
         [$seedText, $seedInfo] = shiori_topic_seed();
-        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body'], $historyBlock, $seedText);
+        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body'], $historyBlock, $seedText, $partnerClass);
         // 経路の決定（実験的導入）: 設定「栞のモデル」が 'codex' の場合のみ、
         // 会話の単発応答を open タスクとして Codex ワーカーへ回す。既定は
         // ローカル（closed）。クレジット安全停止中は Codex 経路を使わず
@@ -1441,7 +1552,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo, 'partner_class' => $partnerClass]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
