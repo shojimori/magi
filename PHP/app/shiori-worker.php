@@ -70,6 +70,15 @@
 // LLM 8192トークン）を守るため、1発言と全体に文字数上限を設け、古い
 // 往復から落とす。審議モードは対象外（独自に材料を渡すため）。
 //
+// 今日の話題の種（2026-12-15、Mori指示）: 毎朝、公開情報（版元ドットコムの
+// 新刊・好書好日の書評記事・Yahoo!ニュースの見出し）から作られるシード
+// （MAGI_SHIORI_SEED_FILE、生成は shiori-morning-seed.php）があれば、
+// 単発応答のプロンプトに「今日の話題の種」として当日分だけを含める。
+// 雑談の中で自然に1つ持ち出せる材料として渡すもので、一覧の読み上げを
+// 指示するものではない。日付が当日のもの以外は使わない。審議モードと
+// 日記（shiori-diary.php）は対象外。シードは公開情報のみで、閉域の情報は
+// 含まない。シードを使った場合は監査（task_enqueued）に日付と件数を残す。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -92,6 +101,7 @@ const SHIORI_DELIB_RUN_BUDGET_SECONDS = 1200; // 審議モードで1回の run �
 const SHIORI_HISTORY_TURNS = 3;        // 会話文脈に含める直近の往復数
 const SHIORI_HISTORY_SIDE_CHARS = 400; // 会話文脈の1発言あたりの上限（文字）
 const SHIORI_HISTORY_TOTAL_CHARS = 2000; // 会話文脈全体の上限（文字）
+const SHIORI_SEED_TOTAL_CHARS = 700;   // 話題の種ブロック全体の上限（文字）
 
 function shiori_now_str(): string
 {
@@ -669,8 +679,100 @@ function shiori_conversation_context(PDO $db, int $chatId): array
     }
 }
 
+function shiori_seed_path(): string
+{
+    $env = getenv('SHIORI_SEED_FILE');
+    if (is_string($env) && $env !== '' && !is_link($env)) {
+        return $env;
+    }
+    return MAGI_SHIORI_SEED_FILE;
+}
+
+// 「今日の話題の種」（shiori-morning-seed.php が毎朝作る公開情報のシード）を
+// 読む。日付が当日のものだけを使う（古い種は使わない）。描画は短く保ち、
+// 全体で SHIORI_SEED_TOTAL_CHARS 文字を上限とする。読めない・古い・空の
+// 場合は種なしで続行する（種の取得失敗で指示を失敗にしない）。
+// 戻り値: [描画テキスト（無ければ空文字）, 監査用情報 ['date'=>..., 'count'=>N]（無ければ null）]
+function shiori_topic_seed(): array
+{
+    try {
+        $path = shiori_seed_path();
+        if (is_link($path) || !is_file($path)) {
+            return ['', null];
+        }
+        $raw = @file_get_contents($path, false, null, 0, 65537);
+        if (!is_string($raw) || strlen($raw) > 65536) {
+            return ['', null];
+        }
+        $j = json_decode($raw, true);
+        if (!is_array($j)) {
+            return ['', null];
+        }
+        $today = (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format('Y-m-d');
+        if (($j['date'] ?? '') !== $today) {
+            return ['', null];
+        }
+        $items = $j['items'] ?? null;
+        if (!is_array($items) || $items === []) {
+            return ['', null];
+        }
+        $bookLines = [];
+        $newsLines = [];
+        $count = 0;
+        foreach ($items as $it) {
+            if (!is_array($it)) {
+                continue;
+            }
+            $title = trim((string) ($it['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            if (($it['kind'] ?? '') === 'news') {
+                $cat = trim((string) ($it['note'] ?? ''));
+                $newsLines[] = '・' . mb_substr($title, 0, 60) . ($cat !== '' ? '（' . mb_substr($cat, 0, 10) . '）' : '');
+            } else {
+                $author = trim((string) ($it['author'] ?? ''));
+                $note = trim((string) ($it['note'] ?? ''));
+                $line = '・『' . mb_substr($title, 0, 60) . '』';
+                if ($author !== '') {
+                    $line .= ' ' . mb_substr($author, 0, 30);
+                }
+                if ($note !== '') {
+                    $line .= ' — ' . mb_substr($note, 0, 30);
+                }
+                $bookLines[] = $line;
+            }
+            $count++;
+            if ($count >= 6) {
+                break;
+            }
+        }
+        if ($count === 0) {
+            return ['', null];
+        }
+        $lines = [];
+        if ($bookLines !== []) {
+            $lines[] = '本の話題:';
+            array_push($lines, ...$bookLines);
+        }
+        if ($newsLines !== []) {
+            $lines[] = '時事:';
+            array_push($lines, ...$newsLines);
+        }
+        $text = implode("\n", $lines);
+        if (mb_strlen($text) > SHIORI_SEED_TOTAL_CHARS) {
+            $text = mb_substr($text, 0, SHIORI_SEED_TOTAL_CHARS);
+        }
+        return [$text, ['date' => $today, 'count' => $count]];
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori seed stage=read class=' . get_class($e) . "\n");
+        return ['', null];
+    }
+}
+
 // プロンプトを組み立てる: [ペルソナ（ペルソナWikiから固定文）]＋
-// [共有知識（Wiki）の文脈]＋[指示（これまでの会話＋今回の発言）]。
+// [共有知識（Wiki）の文脈]＋[今日の話題の種（任意）]＋
+// [指示（これまでの会話＋今回の発言）]。
 // 会話の文脈（$history）があれば、指示の前に「これまでの会話」として
 // 置き、今回の発言と分けて示す。無ければ従来どおり指示のみ。
 // 知識の文脈は知識Wiki（MAGI_WIKI_DIR）からのみ作る。読み取り専用・
@@ -681,7 +783,7 @@ function shiori_conversation_context(PDO $db, int $chatId): array
 // Wiki が読めない場合は文脈なしで続行する（知識の取得失敗で指示を失敗に
 // しない）。戻り値: [プロンプト全体, 添付したWikiファイル名の配列,
 // ペルソナの版ハッシュ（読めない場合はnull）]
-function shiori_build_prompt(string $body, string $history = ''): array
+function shiori_build_prompt(string $body, string $history = '', string $seedText = ''): array
 {
     [$persona, $personaVersion] = shiori_load_persona();
     $used = [];
@@ -749,8 +851,17 @@ function shiori_build_prompt(string $body, string $history = ''): array
     if ($history !== '') {
         $prompt = "【これまでの会話】\n" . $history . "\n\n【今回の発言】\n" . $body;
     }
+    $contextParts = [];
     if ($block !== '') {
-        $prompt = "【共有知識（Wiki）】\n" . $block . "\n【指示】\n" . $prompt;
+        $contextParts[] = "【共有知識（Wiki）】\n" . $block;
+    }
+    if ($seedText !== '') {
+        // 話題の種は雑談の材料として渡す。一覧の読み上げや全件への言及を
+        // しないよう、使い方を添えて文脈側に置く（指示そのものにはしない）。
+        $contextParts[] = "【今日の話題の種】\n" . $seedText . "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。）";
+    }
+    if ($contextParts !== []) {
+        $prompt = implode("\n", $contextParts) . "\n【指示】\n" . $prompt;
     }
     if ($persona !== '') {
         $prompt = "【ペルソナ】\n" . $persona . "\n\n" . $prompt;
@@ -1231,7 +1342,8 @@ function shiori_cmd_run(): int
     }
     if (empty($row['task_id'])) {
         [$historyBlock, $historyTurns] = shiori_conversation_context($db, (int) $row['chat_id']);
-        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body'], $historyBlock);
+        [$seedText, $seedInfo] = shiori_topic_seed();
+        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body'], $historyBlock, $seedText);
         // 経路の決定（実験的導入）: 設定「栞のモデル」が 'codex' の場合のみ、
         // 会話の単発応答を open タスクとして Codex ワーカーへ回す。既定は
         // ローカル（closed）。クレジット安全停止中は Codex 経路を使わず
@@ -1279,7 +1391,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
