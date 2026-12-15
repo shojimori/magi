@@ -27,16 +27,21 @@ class Daemon extends Common
     public const opt_mode = 'mode';
     /* localWorker: the closed local workers join through a daemon-side
        HTTP adapter, not the Codex app-server WebSocket protocol. Two
-       slots of the same model in different quantizations (Mori,
-       2026-12-15): 'local' is PC0025 / UD-Q4_K_M (the production
-       baseline) and 'local2' is PC0024 / UD-Q6_K, so real operation
-       keeps comparing the quantizations. */
+       slots ('local' = PC0025, 'local2' = PC0024) run the same model in
+       the same quantization so closed work parallelizes. local2 first
+       carried UD-Q6_K (Mori, 2026-12-15: vary one slot), but measured
+       on PC0024 it generated at ~1-2 tok/s (most tensors stayed
+       CPU-mapped) against ~46 tok/s for UD-Q4_K_M on PC0025, and its
+       load could exceed the 5-minute ollama load timeout; Mori then
+       ruled out the quantization step-up (2026-12-16), so local2 fell
+       back to UD-Q4_K_M like local1. Record:
+       workspace/codex-coproc/local-worker-2.md. */
     public const local_worker_name = 'local';
     public const local2_worker_name = 'local2';
     public const local_worker_kind = 'local';
     public const local_provider = 'ollama';
     public const local_model = 'qwen4:35b-a3b-ud-q4-k-m';
-    public const local2_model = 'qwen4:35b-a3b-ud-q6-k';
+    public const local2_model = 'qwen4:35b-a3b-ud-q4-k-m';
     public const local_resp_cap = 8388608;
     public const local_down_retry_sec = 15;
     public const spa_version_file = MAGI_WWW_DIR . '/VERSION';
