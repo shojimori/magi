@@ -23,6 +23,9 @@ build:
 define run_container
 $(DOCKER) run -d --name "$(CONTAINER)" --restart unless-stopped \
   -p "127.0.0.1:$(HOST_PORT):$(CONTAINER_PORT)" \
+  --add-host=host.docker.internal:host-gateway \
+  -v /etc/magi/mcp-link-secret:/run/secrets/mcp-link-secret:ro \
+  -e MCP_API_URL=http://host.docker.internal:4521/ \
   "$(IMAGE)"
 endef
 
