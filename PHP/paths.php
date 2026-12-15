@@ -34,6 +34,13 @@ define('MAGI_KAORI_HEALTH_STATE', '/var/magi/state/kaori-health.json');
 // 栞の「今日の話題の種」（毎朝の公開情報シード）。生成は PHP/app/shiori-morning-seed.php、
 // 消費は shiori-worker.php の会話応答のみ（当日分だけを使う）。
 define('MAGI_SHIORI_SEED_FILE', '/var/magi/state/webui/shiori-seed.json');
+// WebUIテロップ用のYahoo!ニュース見出し（公開情報のみ）。生成は shiori-morning-seed.php の
+// news サブコマンド（栞シードと取得役を共有し、鮮度のため30分ごと）、消費は WWW/index.php の
+// api=news（テロップ最下位の埋め草）だけが使う。朝シードのファイルとは分ける。
+define('MAGI_NEWS_HEADLINES_FILE', '/var/magi/state/webui/news-headlines.json');
+// 変化の遅い話題（ビッグサイト開催イベント、アニメ見出し）の取得キャッシュ。
+// 朝シードとテロップ用取得が共有し、外部取得は数時間に1回までに抑える。
+define('MAGI_TOPIC_CACHE_FILE', '/var/magi/state/webui/topic-cache.json');
 define('MAGI_KAORI_HEALTH_LOG', '/var/magi/state/kaori-health-log.jsonl');
 // MCP結合（Phase 1A: 読み取り専用・公開集合のみ）。資格情報の正本は /etc/magi、
 // 公開文書の登録簿と監査はデーモン側（/var/magi）に置く。
