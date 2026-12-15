@@ -1,0 +1,13 @@
+[Unit]
+Description=MAGI Shiori morning topic seed fetcher (public book/news topics for small talk)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=www-data
+ExecStart=/usr/bin/php /usr/local/Auto/magi/PHP/app/shiori-morning-seed.php fetch
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

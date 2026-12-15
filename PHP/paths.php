@@ -31,6 +31,9 @@ define('MAGI_RATE_LIMIT_CONFIG', '/etc/magi/rate-limit-config.json');
 define('MAGI_RATE_LIMIT_STATE', '/var/magi/state/rate-limit-state.json');
 // 香里ヘルスチェック監視役（第一段階: 監視と通知のみ）の状態と追記型ログ。
 define('MAGI_KAORI_HEALTH_STATE', '/var/magi/state/kaori-health.json');
+// 栞の「今日の話題の種」（毎朝の公開情報シード）。生成は PHP/app/shiori-morning-seed.php、
+// 消費は shiori-worker.php の会話応答のみ（当日分だけを使う）。
+define('MAGI_SHIORI_SEED_FILE', '/var/magi/state/webui/shiori-seed.json');
 define('MAGI_KAORI_HEALTH_LOG', '/var/magi/state/kaori-health-log.jsonl');
 // MCP結合（Phase 1A: 読み取り専用・公開集合のみ）。資格情報の正本は /etc/magi、
 // 公開文書の登録簿と監査はデーモン側（/var/magi）に置く。
