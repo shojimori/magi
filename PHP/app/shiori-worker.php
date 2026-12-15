@@ -36,8 +36,14 @@
 // カテゴリの「栞のモデル」（settings.json の persona_model、既定 'local'）で、
 // 会話の単発応答に限って処理基盤を切り替える。'codex' の場合は同じ
 // プロンプト（ペルソナ＋共有知識＋指示）を mode='open' タスクとして Codex
-// ワーカーへ渡し、深い推論を栞のペルソナで受け取る。切り替えが効くのは
-// open で扱える会話だけであり、mode='closed' の内容は常時ローカル。
+// ワーカーへ渡し、深い推論を栞のペルソナで受け取る。Codex 経路の栞は
+// 外部知識あり（Mori、2026-12-15）: ワーカーが持つ外部知識（Web検索等の
+// 外部参照を含む）の利用を禁じず、open の会話では利用可能である前提で
+// プロンプトを組む。外部知識にも栞の規律（事実と推測の区別、出所が
+// 確かめられない情報は未確認と示す）を適用する。閉域のローカル Qwen4
+// （外部通信なし・渡された文脈のみ）との違いとして、この外部知識の有無
+// も器の差の一部である。切り替えが効くのは open で扱える会話だけであり、
+// mode='closed' の内容は常時ローカル。
 // クレジット安全停止中は Codex 経路を使わずローカルで応答し、監査に
 // route_fallback を残す（無言の切替にしない）。審議モードと日記は本設定の
 // 対象外で、常時ローカル（closed）のまま（審議はピンチヒッター機能、
@@ -1053,6 +1059,13 @@ function shiori_cmd_run(): int
                 throw $e;
             }
         }
+        if ($route === 'codex') {
+            // Codex 経路は外部知識あり（Mori、2026-12-15）。ワーカーの外部
+            // 参照を禁じず、利用可能である前提をプロンプトに明示する。
+            // 外部知識にも栞の規律（事実と推測の区別、未確認の明示）を
+            // 適用する。ローカル経路のプロンプトには付けない。
+            $prompt .= "\n\n【応答基盤について】\nこの応答はオープンモードの基盤（Codex）で処理されます。共有Wikiの文脈にない事柄についても、基盤が持つ外部知識（Web検索等の外部参照を含む）を用いて答えて構いません。ただし外部知識についても、出所が確かめられない情報は未確認であることを示し、事実と推測を区別してください。";
+        }
         $r = shiori_enqueue($prompt, $route === 'codex' ? 'open' : 'closed');
         if ($r['stage'] === 'not_sent') {
             if ((int) $row['attempts'] >= SHIORI_ENQUEUE_MAX_ATTEMPTS) {
@@ -1076,7 +1089,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex']);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
