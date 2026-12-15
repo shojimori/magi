@@ -31,6 +31,12 @@
 //   index.html / diary.txt / illustration-prompt.txt / image.<ext> / meta.json
 // カレンダーの日記（テキストの終日予定）は従来どおりで、本保存がその対。
 //
+// ネタ被りの回避（Mori の注文、2026-12-15）: 栞の創作は好きにさせるのが
+// 原則だが、唯一の条件として「過去2週間以内に同じネタは使わない」。
+// build の完了時に、その日の題材（場面）を topic-history.json へ日付つきで
+// 記録し（14日を超えた記録は落とす）、prompt 段では過去2週間の題材を
+// 彼女へ渡して、重なりを避けるよう依頼文に明記する。
+//
 // 使い方:
 // shiori-picture-diary.php prompt --diary <日記JSONファイル> [--date YYYY-MM-DD] [--dry-run]
 //   日記JSONは shiori-diary.php write の出力（{"title":..,"body":..}）。
@@ -46,6 +52,129 @@ require_once __DIR__. '/GlyphNormalize.php';
 
 const PICDIARY_WAIT_SECONDS = 600;
 const PICDIARY_DIR = '/var/magi/state/shiori-picture-diary';
+const PICDIARY_TOPIC_DAYS = 14;
+
+// 絵日記の保存先ルート（テスト用に環境変数で差し替え可）。
+function pic_base_dir(): string
+{
+$env = getenv('SHIORI_PICDIARY_DIR');
+if (is_string($env) && $env !== '' && !is_link($env)) {
+return $env;
+}
+return PICDIARY_DIR;
+}
+
+function pic_topic_history_path(): string
+{
+return pic_base_dir(). '/topic-history.json';
+}
+
+// 題材の記録（topic-history.json）を読む。$refDate（Y-m-d）から見て過去
+// PICDIARY_TOPIC_DAYS 日以内、かつ $refDate より前の日付のエントリだけを
+// 日付の古い順に返す。読めない・壊れている場合は空（記録なしに倒す）。
+function pic_topic_history_recent(string $refDate): array
+{
+$path = pic_topic_history_path();
+if (is_link($path) || !is_file($path)) {
+return [];
+}
+$raw = @file_get_contents($path);
+$j = is_string($raw)? json_decode($raw, true): null;
+if (!is_array($j) || !is_array($j['entries']?? null)) {
+return [];
+}
+$tz = new DateTimeZone('Asia/Tokyo');
+$ref = DateTime::createFromFormat('!Y-m-d', $refDate, $tz);
+if ($ref === false) {
+return [];
+}
+$out = [];
+foreach ($j['entries'] as $e) {
+if (!is_array($e) || !isset($e['date']) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $e['date'])) {
+continue;
+}
+$d = DateTime::createFromFormat('!Y-m-d', (string) $e['date'], $tz);
+if ($d === false) {
+continue;
+}
+$age = intdiv($ref->getTimestamp() - $d->getTimestamp(), 86400);
+if ($age < 1 || $age > PICDIARY_TOPIC_DAYS) {
+continue;
+}
+$out[] = [
+'date' => (string) $e['date'],
+'scene' => trim((string) ($e['scene']?? '')),
+'prompt_excerpt' => trim((string) ($e['prompt_excerpt']?? '')),
+];
+}
+usort($out, function (array $a, array $b): int {
+return strcmp($a['date'], $b['date']);
+});
+return $out;
+}
+
+// 題材を記録する（build の完了時に呼ぶ）。同日のエントリは新しい記録で
+// 置き換え、記録日から見て PICDIARY_TOPIC_DAYS 日を超えたものは落とす。
+// 失敗しても絵日記自体は失敗にしない（STDERR に残すだけ）。
+function pic_topic_history_record(string $date, string $scene, string $promptText): bool
+{
+try {
+$path = pic_topic_history_path();
+$entries = [];
+if (!is_link($path) && is_file($path)) {
+$raw = @file_get_contents($path);
+$j = is_string($raw)? json_decode($raw, true): null;
+if (is_array($j) && is_array($j['entries']?? null)) {
+$entries = $j['entries'];
+}
+}
+$tz = new DateTimeZone('Asia/Tokyo');
+$ref = DateTime::createFromFormat('!Y-m-d', $date, $tz);
+$kept = [];
+foreach ($entries as $e) {
+if (!is_array($e) || !isset($e['date']) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $e['date'])) {
+continue;
+}
+if ((string) $e['date'] === $date) {
+continue; // 同日は下の新しい記録で置き換える
+}
+if ($ref !== false) {
+$d = DateTime::createFromFormat('!Y-m-d', (string) $e['date'], $tz);
+if ($d !== false) {
+$age = intdiv($ref->getTimestamp() - $d->getTimestamp(), 86400);
+if ($age > PICDIARY_TOPIC_DAYS || $age < -PICDIARY_TOPIC_DAYS) {
+continue; // 古すぎる（または未来すぎる）記録は落とす
+}
+}
+}
+$kept[] = $e;
+}
+$kept[] = [
+'date' => $date,
+'scene' => $scene,
+'prompt_excerpt' => mb_substr($promptText, 0, 200),
+'recorded_at' => (new DateTime('now', $tz))->format('Y-m-d H:i:s'),
+];
+usort($kept, function (array $a, array $b): int {
+return strcmp((string) $a['date'], (string) $b['date']);
+});
+$json = json_encode(['entries' => $kept], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+if (!is_string($json)) {
+return false;
+}
+$tmp = $path. '.tmp.'. getmypid();
+if (@file_put_contents($tmp, $json. "\n") === false || !@rename($tmp, $path)) {
+@unlink($tmp);
+fwrite(STDERR, "shiori-picture-diary topic_history stage=write failed\n");
+return false;
+}
+@chmod($path, 0664);
+return true;
+} catch (Throwable $e) {
+fwrite(STDERR, 'shiori-picture-diary topic_history class='. get_class($e). "\n");
+return false;
+}
+}
 
 // ペルソナをペルソナWikiから読み込む（shiori-diary.php の diary_load_persona
 // と同じ規則）。読めない場合は空文字を返す。
@@ -321,6 +450,25 @@ return pic_fail('persona_missing');
 }
 
 $titleLine = $diary['title']!== ''? '題：'. $diary['title']. "\n": '';
+// 過去2週間に使った題材（ネタ被りの回避。Mori の唯一の注文）。
+// 彼女の選択の自由は保ち、この一点だけ避けるよう依頼文に明記する。
+$recentTopics = pic_topic_history_recent($dt->format('Y-m-d'));
+$recentBlock = '';
+if ($recentTopics !== []) {
+$lines = [];
+foreach ($recentTopics as $e) {
+$rd = DateTime::createFromFormat('!Y-m-d', $e['date'], $tz);
+$label = $rd !== false? $rd->format('n月j日'): $e['date'];
+$sc = $e['scene']!== ''? $e['scene']: $e['prompt_excerpt'];
+if ($sc !== '') {
+$lines[] = '・'. $label. '：'. $sc;
+}
+}
+if ($lines !== []) {
+$recentBlock = "\nなお、御主人から一つだけお願いがあります。ネタが被らないよう、過去2週間に挿絵の題材にしたものは、今回は選ばないでください。それ以外は、あなたの好きに選んで構いません。過去2週間に使った題材は、次のとおりです。\n"
+. implode("\n", $lines). "\n";
+}
+}
 $prompt = "\n". $persona. "\n\n"
 . "\n"
 . "今日は". $dateLabel. "です。あなた（栞）が書いた今日の日記に、挿絵を1枚添えて「絵日記」にすることになりました。挿絵の構想は、書き手であるあなた自身に決めてほしいのです。\n\n"
@@ -331,12 +479,13 @@ $prompt = "\n". $persona. "\n\n"
 . "・プロンプトには、描いてほしいもの（何が、どこで、どんな様子か）、色や光、全体の雰囲気を、具体的に書いてください。\n"
 . "・絵は写真ではなく挿絵（イラスト）です。絵の中に文字は入れません。文字を描く指示はしないでください。\n"
 . "・選んだ場面は、実際にあったこととして日記に書いた範囲から選んでください。\n"
+. $recentBlock
 . "書き方は次の形にしてください。\n"
 . "1行目に「場面：」に続けて、選んだ場面を短く書いてください。\n"
 . "2行目以降に「プロンプト：」に続けて、絵のプロンプトを書いてください。";
 
 if ($dryRun) {
-echo json_encode(['ok' => true, 'dry_run' => true, 'date' => $dt->format('Y-m-d'), 'prompt' => $prompt], JSON_UNESCAPED_UNICODE). "\n";
+echo json_encode(['ok' => true, 'dry_run' => true, 'date' => $dt->format('Y-m-d'), 'recent_topics' => $recentTopics, 'prompt' => $prompt], JSON_UNESCAPED_UNICODE). "\n";
 return 0;
 }
 
@@ -409,6 +558,7 @@ $out = [
 'date' => $dt->format('Y-m-d'),
 'scene' => pic_clean($scene),
 'prompt' => pic_clean($promptText),
+'recent_topics' => $recentTopics,
 ];
 if ($glyphDetail !== null) {
 $out['glyph_normalized'] = $glyphDetail;
@@ -462,7 +612,7 @@ if ($ext === null) {
 return pic_fail('image_bad_type', ['mime' => $mime]);
 }
 
-$dir = PICDIARY_DIR. '/'. $dateStr;
+$dir = pic_base_dir(). '/'. $dateStr;
 if (!is_dir($dir) &&!@mkdir($dir, 0775, true) &&!is_dir($dir)) {
 return pic_fail('mkdir_failed', ['dir' => $dir]);
 }
@@ -531,9 +681,11 @@ $meta = [
 ],
 'built_at' => (new DateTime('now', $tz))->format('Y-m-d H:i:s'),
 ];
+// ネタ被りの回避のため、その日の題材を記録する（失敗しても build は成功扱い）。
+$meta['topic_history_recorded'] = pic_topic_history_record($dateStr, $scene, $promptText);
 file_put_contents($dir. '/meta.json', json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT). "\n");
 
-echo json_encode(['ok' => true, 'dir' => $dir, 'html' => $dir. '/index.html', 'image' => $dir. '/'. $imageName], JSON_UNESCAPED_UNICODE). "\n";
+echo json_encode(['ok' => true, 'dir' => $dir, 'html' => $dir. '/index.html', 'image' => $dir. '/'. $imageName, 'topic_history_recorded' => $meta['topic_history_recorded']], JSON_UNESCAPED_UNICODE). "\n";
 return 0;
 }
 
