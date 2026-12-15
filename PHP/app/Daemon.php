@@ -149,6 +149,8 @@ class Daemon extends Common
                 'task_started_epoch' => null,
                 'rpc_id' => 0,
                 'pending' => [],
+                'model' => null,
+                'model_stamp' => '',
             ];
         }
         /* localWorkerSlot: 'sock' holds only the in-flight HTTP response
@@ -404,7 +406,7 @@ class Daemon extends Common
 
     public function taskRow($id)
     {
-        $st = $this->db->prepare('SELECT id, priority, prompt, status, worker, thread_id, turn_id, result, error, created_at, started_at, finished_at, attempts, max_attempts, finish_kind, last_error, next_retry_at FROM tasks WHERE id = ?');
+        $st = $this->db->prepare('SELECT id, priority, prompt, status, worker, thread_id, turn_id, result, error, created_at, started_at, finished_at, attempts, max_attempts, finish_kind, last_error, next_retry_at, model_req, model FROM tasks WHERE id = ?');
         $st->execute([$id]);
         $row = $st->fetch(PDO::FETCH_ASSOC);
         if ($row !== false) {
@@ -442,6 +444,46 @@ class Daemon extends Common
         return $row;
     }
 
+    /* daemonWorkerModelResolve: a Codex worker's effective model is read
+       mechanically from its own codex-home config.toml (the file the
+       worker process itself starts with), cached per worker and refreshed
+       when the file's mtime/ctime stamp changes. An unreadable or
+       unparsable config yields null; a null-model worker may claim only
+       tasks without a model requirement, so model-specified tasks fail
+       closed (they wait) instead of drifting to a wrong-model worker. */
+    public function refreshWorkerModel($name)
+    {
+        $w = &$this->workers[$name];
+        if (($w['kind'] ?? '') === self::local_worker_kind) {
+            return self::local_model;
+        }
+        $path = self::base_dir . '/' . $name . '/codex-home/config.toml';
+        if (is_link($path)) {
+            $stamp = 'link';
+            $raw = false;
+        } else {
+            clearstatcache(true, $path);
+            $stamp = (@filemtime($path) ?: 0) . '/' . (@filectime($path) ?: 0);
+            $raw = null;
+        }
+        if ($stamp === ($w['model_stamp'] ?? '') && array_key_exists('model', $w)) {
+            return $w['model'];
+        }
+        $model = null;
+        if ($raw === null) {
+            $raw = @file_get_contents($path, false, null, 0, 65537);
+        }
+        if (is_string($raw) && strlen($raw) <= 65536 && preg_match('/^model\s*=\s*"([^"]{1,128})"/m', $raw, $m) && preg_match('/^[A-Za-z0-9][A-Za-z0-9._\-]*$/', $m[1])) {
+            $model = $m[1];
+        }
+        if ($model !== ($w['model'] ?? null)) {
+            $this->logger->debug('worker model resolved ' . $name . ' = ' . ($model ?? '(unknown)') . ' (' . __LINE__ . ')'); /* daemonWorkerModelLog: a silently stale or missing model resolution would misroute model-specified tasks with no trace */
+        }
+        $w['model'] = $model;
+        $w['model_stamp'] = $stamp;
+        return $model;
+    }
+
     public function assignTasks()
     {
         /* localWorkerAssignFirst: closed tasks are claimed by the local
@@ -460,10 +502,18 @@ class Daemon extends Common
             if ($w['sock'] === null || !$w['ready'] || $w['task_id'] !== null) {
                 continue;
             }
+            $workerModel = $this->refreshWorkerModel($name);
             $this->db->exec('BEGIN IMMEDIATE');
             /* daemonClaimOpenOnly: closed tasks are never claimed by a Codex worker */
-            $st = $this->db->prepare("SELECT id FROM tasks WHERE status = 'queued' AND COALESCE(mode, 'open') != 'closed' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1");
-            $st->execute([$this->now()]);
+            /* daemonClaimModelMatch: a task with model_req set is claimed
+               only by a worker whose effective model equals it; while that
+               model group is fully busy the task waits (no cross-group
+               fallback — the specification is the point of the request).
+               Priority and registration order apply within the tasks this
+               worker may take. A worker whose model is unknown (null) is
+               bound '' here, which no stored model_req can equal. */
+            $st = $this->db->prepare("SELECT id FROM tasks WHERE status = 'queued' AND COALESCE(mode, 'open') != 'closed' AND (next_retry_at IS NULL OR next_retry_at <= ?) AND (model_req IS NULL OR model_req = ?) ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1");
+            $st->execute([$this->now(), $workerModel ?? '']);
             $row = $st->fetch(PDO::FETCH_ASSOC);
             if ($row === false) {
                 $this->db->exec('COMMIT');
@@ -480,8 +530,11 @@ class Daemon extends Common
                 $this->db->exec('COMMIT');
                 continue;
             }
-            $up = $this->db->prepare("UPDATE tasks SET status = 'running', worker = ?, started_at = ?, attempts = attempts + 1, next_retry_at = NULL, finished_at = NULL WHERE id = ? AND status = 'queued'");
-            $up->execute([$name, $this->now(), $id]);
+            /* daemonClaimRecordModel: 'model' records the model that
+               actually ran the task (same semantics as the local claim
+               path); the request constraint stays in model_req */
+            $up = $this->db->prepare("UPDATE tasks SET status = 'running', worker = ?, started_at = ?, attempts = attempts + 1, next_retry_at = NULL, finished_at = NULL, model = ? WHERE id = ? AND status = 'queued'");
+            $up->execute([$name, $this->now(), $workerModel, $id]);
             $this->db->exec('COMMIT');
             if ($up->rowCount() === 0) {
                 $this->logger->debug('task=' . $id . ' claim update matched no row; row left queued (' . __LINE__ . ')'); /* daemonAssignClaimLostLog: a claim whose UPDATE matched no row after the SELECT had picked it was silently skipped, so the queued row stalled with no hint why it was never dispatched */
