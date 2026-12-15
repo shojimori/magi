@@ -21,3 +21,7 @@ MCPサーバ（mcp.mysacca.ai）経由で外部へ公開してよい文書だけ
 
 - mcp-mugi-coupling-design.md — MCPサーバとムギ（MUGI本体）の結合の設計（MAGI審議）（文書ID: mcp-mugi-coupling-design、登録済み）
 - reasoning-prompt-deliberation.md — 思考の過程を説明させるプロンプトの要否（MAGI審議＋実験）（文書ID: reasoning-prompt-deliberation、登録済み）
+- magi-wiki-redis-lock.md — Wiki排他制御へのRedis導入の可否（MAGI審議）（文書ID: magi-wiki-redis-lock、登録済み）
+- magi-wiki-redis-lock-design.md — RedisによるWiki排他制御の実装設計（MAGI審議）（文書ID: magi-wiki-redis-lock-design、登録済み）
+- magi-malicious-intent-policy.md — 悪意・攻撃的意図と判定した場合の振る舞いと数値の決定（MAGI審議）（文書ID: magi-malicious-intent-policy、登録済み）
+- magi-autonomous-secretary-design.md — ローカルLLMを自立型AI秘書にする設計（MAGI審議）（文書ID: magi-autonomous-secretary-design、登録済み）
