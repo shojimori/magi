@@ -592,7 +592,7 @@ function movie_edit_sanitize($v): array {
     $d['cuts'][]=$n; }
   return $d; }
 function project_setting_keys(): array { return ['chat_viewpoints','chat_rounds','chat_cap','image_template_id','image_touch_id','movie_duration_sec','movie_subtitles','movie_subtitle_font','character_id','bgm_id','story','voice','movie_edit']; }
-function common_setting_keys(): array { return ['mode','input_send_mode','persona_model','waitfx_effect','image_templates','image_touches','characters','bgm_presets']; }
+function common_setting_keys(): array { return ['mode','input_send_mode','persona_model','waitfx_effect','waitfx_interval','font_color','image_templates','image_touches','characters','bgm_presets']; }
 function settings_scope(): array { return ['project'=>project_setting_keys(),'common'=>array_merge(common_setting_keys(),['display']),'user'=>['external']]; }
 function current_project_id(): ?int { try{ $cur=get_current_project_raw(wdb());
   if($cur===false) return null;
@@ -677,7 +677,7 @@ function settings_lock() { global $WEBUI_DATA; $h=lock_open($WEBUI_DATA.'/settin
   if(!$h||!flock($h,LOCK_EX)) json_out(['error'=>'設定ファイルのロックを取得できませんでした','error_code'=>'lock_acquire'],500) /* phpLockWriteCode */; return $h; }
 function chat_settings($pid=null): array { global $WEBUI_DATA;
   if($pid===null) $pid=current_project_id()??0; $pid=inum($pid,-2); if($pid<-1) $pid=0; // chatSettingsPidStrict: '1.9' must not load project 1 settings, -1 legacy seed kept
-  $d=['chat_viewpoints'=>1,'chat_rounds'=>1,'chat_cap'=>4000,'mode'=>'local','input_send_mode'=>'button','persona_model'=>'local','waitfx_effect'=>'random',
+  $d=['chat_viewpoints'=>1,'chat_rounds'=>1,'chat_cap'=>4000,'mode'=>'local','input_send_mode'=>'button','persona_model'=>'local','waitfx_effect'=>'random','waitfx_interval'=>15,'font_color'=>'',
     'image_templates'=>[
       ['id'=>'std-16x9','name'=>'横長','ratio'=>'16:9','width'=>1920,'height'=>1080],
       ['id'=>'std-1x1','name'=>'正方形','ratio'=>'1:1','width'=>1024,'height'=>1024],
@@ -691,6 +691,8 @@ function chat_settings($pid=null): array { global $WEBUI_DATA;
   if(is_array($j) && in_array($j['input_send_mode']??'',['enter','button'],true)) $d['input_send_mode']=$j['input_send_mode'];
   if(is_array($j) && in_array($j['persona_model']??'',['local','codex'],true)) $d['persona_model']=$j['persona_model']; /* personaModelSetting: persona category (operator-only UI); the key name stays neutral so nothing persona-specific is exposed to non-operator accounts */
   if(is_array($j) && in_array($j['waitfx_effect']??'',['random','wheat','fumie','moonorbit','dots','ring','dualring','particles','ripple','bubbles','hourglass','grid','equalizer','morph','dice','robot','cat','coffee','phrase','daynight','season','paperplane'],true)) $d['waitfx_effect']=$j['waitfx_effect']; /* waitFxSetting: chat waiting-effect choice; 'random' keeps the rotating behaviour */
+  if(is_array($j) && in_array($j['waitfx_interval']??null,[5,10,15,20,30,45,60,90,120,180],true)) $d['waitfx_interval']=$j['waitfx_interval']; /* waitFxIntervalSetting: random-mode rotation interval in seconds (5-180); default 15 (Mori 2026-12-15) */
+  if(is_array($j) && isset($j['font_color'])){ $fc=sstr($j['font_color']); if($fc===''||preg_match('/^#[0-9a-fA-F]{6}$/',$fc)) $d['font_color']=strtolower($fc); } /* fontColorSetting: '' = theme default text color, otherwise #rrggbb */
   if(is_array($j) && isset($j['image_templates']) && is_array($j['image_templates'])) $d['image_templates']=image_templates_sanitize($j['image_templates']);
   if(is_array($j) && isset($j['image_template_id'])) $d['image_template_id']=preg_replace('/[^A-Za-z0-9_-]/','',sstr($j['image_template_id']));
   if(is_array($j) && isset($j['image_touches']) && is_array($j['image_touches'])) $d['image_touches']=image_touches_sanitize($j['image_touches']);
@@ -2278,6 +2280,8 @@ if($api!==null){
         if($commonWritable && isset($b['input_send_mode']) && in_array($b['input_send_mode'],['enter','button'],true)) $cur['input_send_mode']=$b['input_send_mode'];
         if($commonWritable && isset($b['persona_model']) && in_array($b['persona_model'],['local','codex'],true)) $cur['persona_model']=$b['persona_model']; /* personaModelSetting */
         if($commonWritable && isset($b['waitfx_effect']) && in_array($b['waitfx_effect'],['random','wheat','fumie','moonorbit','dots','ring','dualring','particles','ripple','bubbles','hourglass','grid','equalizer','morph','dice','robot','cat','coffee','phrase','daynight','season','paperplane'],true)) $cur['waitfx_effect']=$b['waitfx_effect']; /* waitFxSetting */
+        if($commonWritable && isset($b['waitfx_interval'])){ $wfi=inum($b['waitfx_interval'],PHP_INT_MIN); if(in_array($wfi,[5,10,15,20,30,45,60,90,120,180],true)) $cur['waitfx_interval']=$wfi; } /* waitFxIntervalSetting */
+        if($commonWritable && isset($b['font_color'])){ $fc=sstr($b['font_color']); if($fc===''||preg_match('/^#[0-9a-fA-F]{6}$/',$fc)) $cur['font_color']=strtolower($fc); } /* fontColorSetting */
         if($commonWritable && isset($b['image_templates']) && is_array($b['image_templates'])) $cur['image_templates']=image_templates_sanitize($b['image_templates']);
         if(isset($b['image_template_id'])) $cur['image_template_id']=preg_replace('/[^A-Za-z0-9_-]/','',sstr($b['image_template_id']));
         if(!in_array($cur['image_template_id'],array_column($cur['image_templates'],'id'),true)) $cur['image_template_id']='';
@@ -3135,7 +3139,7 @@ if($api!==null){
 button,input,textarea,select{font:inherit}
 :root{--sidebar-w:clamp(160px,18vw,260px)}
 html,body{height:100%}
-body{font-family:var(--magi-font-family,sans-serif);font-size:calc(16px * var(--magi-font-scale,1));margin:0;background:#0f172a;color:#e2e8f0;min-height:100dvh;display:flex;flex-direction:column}
+body{font-family:var(--magi-font-family,sans-serif);font-size:calc(16px * var(--magi-font-scale,1));margin:0;background:#0f172a;color:var(--magi-font-color,#e2e8f0);min-height:100dvh;display:flex;flex-direction:column}
 body.authed{height:100dvh;overflow:hidden}
 header{background:#1e293b;padding:12px clamp(12px,2vw,24px);display:flex;justify-content:flex-start;gap:8px 16px;align-items:center;flex-wrap:wrap;flex:none;width:100%}
 body.authed header{margin-left:var(--sidebar-w);width:calc(100% - var(--sidebar-w))}
@@ -3609,7 +3613,7 @@ th{letter-spacing:.04em;font-weight:700}
 
 /* ===== Fabric themes (2026-12-14): light=linen / dark=velvet ===== */
 /* --- Light (open): linen --- */
-body.mode-open{background:#faf0e6;color:#3d3428}
+body.mode-open{background:#faf0e6;color:var(--magi-font-color,#3d3428)}
 body.mode-open header{background:linear-gradient(180deg,#fffaf1,#fdf3e3);border-bottom-color:#e7d9c0;box-shadow:0 1px 10px rgba(120,90,40,.10)}
 body.mode-open #sidebar{background:linear-gradient(180deg,#f8edda,#f2e5cd);border-right-color:#e2d2b2}
 body.mode-open #projectbox{border-bottom-color:#e2d2b2}
@@ -4028,8 +4032,9 @@ body.mode-open .wfxpick:hover{background:#eef2f5}
 <button type="button" class="setback" onclick="showSettingsPane(null)">‹ 表示設定</button>
 <label class="rangelabel"><span class="rangelabeltext">明るさ</span> <input type="range" id="set_brightness" min="50" max="150" step="1" value="100" oninput="onBrightnessInput(this)"> <span id="set_brightness_val">100%</span></label>
 <label>フォント <select id="set_font_family" onchange="onFontFamilyChange(this)"><option value="sans">標準（ゴシック）</option><option value="yugothic">游ゴシック</option><option value="hiragino">ヒラギノ角ゴ</option><option value="meiryo">メイリオ</option><option value="mincho">明朝</option><option value="mono">等幅</option><option value="notosansjp">Noto Sans JP</option><option value="notoserifjp">Noto Serif JP</option><option value="notosansmono">Noto Sans Mono</option><option value="notosans">Noto Sans（欧文）</option><option value="notoserif">Noto Serif（欧文）</option><option value="notosansmonocjkjp">Noto Sans Mono CJK JP（日本語等幅）</option><option value="zenmarugothic">かわいい丸ゴ｜Zen Maru Gothic</option><option value="mplusrounded">かわいい丸ゴ｜M PLUS Rounded 1c</option><option value="kosugimaru">かわいい丸ゴ｜Kosugi Maru</option><option value="hachimarupop">かわいいポップ｜Hachi Maru Pop</option><option value="mochiypopone">かわいいポップ｜Mochiy Pop One</option><option value="kiwimaru">かわいい丸明朝｜Kiwi Maru</option><option value="yuseimagic">かわいい手書き｜Yusei Magic</option><option value="kaiseidecol">かわいいデコ明朝｜Kaisei Decol</option><option value="mplus1p">YouTubeテロップ｜M PLUS 1p</option><option value="bizudpgothic">YouTube・読みやすい｜BIZ UDPGothic</option><option value="delagothicone">極太テロップ｜Dela Gothic One</option><option value="darumadrop">極太ポップ｜Darumadrop One</option><option value="dotgothic16">ドット絵｜DotGothic16</option><option value="kleeone">手書き教科書｜Klee One</option><option value="yomogi">手書き｜Yomogi</option><option value="zenkurenaido">手書き｜Zen Kurenaido</option><option value="yujisyuku">毛筆｜Yuji Syuku（佑字 肅）</option><option value="yujiboku">毛筆｜Yuji Boku（佑字 朴）</option><option value="yujimai">毛筆｜Yuji Mai（佑字 舞）</option><option value="newtegomin">毛筆・手紙｜New Tegomin</option><option value="reggaeone">毛筆ポップ｜Reggae One</option><option value="rampartone">毛筆ポップ｜Rampart One</option><option value="shipporiminchob1">相撲・極太明朝｜Shippori Mincho B1</option><option value="zenoldmincho">相撲・重厚明朝｜Zen Old Mincho</option></select></label>
-<label class="rangelabel"><span class="rangelabeltext">文字サイズ</span> <input type="range" id="set_font_size" min="12" max="24" step="1" value="16" oninput="onFontSizeInput(this)"> <span id="set_font_size_val">16px</span></label>
-<label>待ち時間アニメーション <select id="set_waitfx_effect" style="display:none"><option value="random">ランダム</option><option value="wheat">麦の穂</option><option value="fumie">麦踏み</option><option value="moonorbit">月と星の周回</option><option value="dots">三点ドット</option><option value="ring">円環</option><option value="dualring">二重リング</option><option value="particles">粒子の集合</option><option value="ripple">波紋</option><option value="bubbles">泡</option><option value="hourglass">砂時計</option><option value="grid">グリッド</option><option value="equalizer">イコライザー</option><option value="morph">モーフィング</option><option value="dice">サイコロ</option><option value="robot">ロボット</option><option value="cat">猫</option><option value="coffee">コーヒーの湯気</option><option value="phrase">一言</option><option value="daynight">太陽と月</option><option value="season">季節</option><option value="paperplane">紙飛行機</option></select></label>
+<label class="rangelabel"><span class="rangelabeltext">文字サイズ</span> <input type="range" id="set_font_size" min="12" max="24" step="1" value="16" oninput="onFontSizeInput(this)"> <input type="number" id="set_font_size_num" min="12" max="24" step="1" value="16" style="width:64px" oninput="onFontSizeNumInput(this)" onchange="onFontSizeNumChange(this)" aria-label="フォントサイズ（数値入力）">px</label>
+<div><label>フォントの色 <input type="color" id="set_font_color" oninput="onFontColorInput(this)"></label> <button type="button" onclick="onFontColorReset()">既定に戻す</button></div>
+<label>待ち時間アニメーション <select id="set_waitfx_interval" aria-label="切替間隔" onchange="wfxIntervalChanged(this)"><option value="5">5秒</option><option value="10">10秒</option><option value="15" selected>15秒</option><option value="20">20秒</option><option value="30">30秒</option><option value="45">45秒</option><option value="60">60秒</option><option value="90">90秒</option><option value="120">120秒</option><option value="180">180秒</option></select> <select id="set_waitfx_effect" style="display:none"><option value="random">ランダム</option><option value="wheat">麦の穂</option><option value="fumie">麦踏み</option><option value="moonorbit">月と星の周回</option><option value="dots">三点ドット</option><option value="ring">円環</option><option value="dualring">二重リング</option><option value="particles">粒子の集合</option><option value="ripple">波紋</option><option value="bubbles">泡</option><option value="hourglass">砂時計</option><option value="grid">グリッド</option><option value="equalizer">イコライザー</option><option value="morph">モーフィング</option><option value="dice">サイコロ</option><option value="robot">ロボット</option><option value="cat">猫</option><option value="coffee">コーヒーの湯気</option><option value="phrase">一言</option><option value="daynight">太陽と月</option><option value="season">季節</option><option value="paperplane">紙飛行機</option></select></label>
 <div id="wfxpicker" class="wfxpicker" role="listbox" aria-label="待ち時間アニメーション"></div>
 <div id="set_font_preview" style="margin:12px 0;padding:12px;border:1px solid #475569;border-radius:8px">あいうえお漢字 ABC abc 123</div>
 </div>
@@ -4730,6 +4735,8 @@ function snapshotSettings(){settingsSnapshot={
  image_templates:JSON.parse(JSON.stringify(imageTemplates)),image_template_id:imageTemplateId,image_touches:JSON.parse(JSON.stringify(imageTouches)),image_touch_id:imageTouchId,
  input_send_mode:inputSendMode,persona_model:document.getElementById('set_persona_model')?.value??'local', /* personaModelSetting */
  waitfx_effect:document.getElementById('set_waitfx_effect')?.value??'random', /* waitFxSetting */
+ waitfx_interval:wfxIntervalSec, /* waitFxIntervalSetting */
+ font_color:magiFontColor, /* fontColorSetting */
  movie_duration_sec:document.getElementById('set_movie_duration').value,
  movie_subtitles:document.getElementById('set_movie_subtitles').value,
  movie_subtitle_font:document.getElementById('set_movie_subtitle_font').value,
@@ -4753,6 +4760,8 @@ async function loadSettings(force){const pid=settingsPid();
  applyInputSendMode(st.input_send_mode);
  const _pmEl=document.getElementById('set_persona_model');if(_pmEl)_pmEl.value=st.persona_model==='codex'?'codex':'local'; /* personaModelSetting */
  const _wfEl=document.getElementById('set_waitfx_effect');if(_wfEl){_wfEl.value=(typeof st.waitfx_effect==='string'&&(st.waitfx_effect==='random'||WFX_NAMES.indexOf(st.waitfx_effect)>=0))?st.waitfx_effect:'random';wfxApplySetting(_wfEl.value);} /* waitFxSetting */
+ magiFontColor=(typeof st.font_color==='string'&&/^#[0-9a-fA-F]{6}$/.test(st.font_color))?st.font_color.toLowerCase():'';applyFontColor(); /* fontColorSetting */
+ const _wiEl=document.getElementById('set_waitfx_interval');if(_wiEl){const _wiv=(typeof st.waitfx_interval==='number'&&WFX_INTERVALS.indexOf(st.waitfx_interval)>=0)?st.waitfx_interval:15;_wiEl.value=String(_wiv);wfxApplyInterval(_wiv);} /* waitFxIntervalSetting */
  document.getElementById('set_movie_duration').value=(Number.isInteger(st.movie_duration_sec)&&st.movie_duration_sec>=1&&st.movie_duration_sec<=3600)?st.movie_duration_sec:30; /* jsSettingsLoadStrict */
  document.getElementById('set_movie_subtitles').value=(st.movie_subtitles===false||st.movie_subtitles===0||st.movie_subtitles==='false'||st.movie_subtitles==='0')?'0':'1'; /* jsSettingsLoadStrict: 'false' string must turn subtitles off */
  document.getElementById('set_movie_subtitle_font').value=(['notosansjp','notoserifjp','notosansmono','notosans','notoserif','notosansmonocjkjp','zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'].includes(st.movie_subtitle_font))?st.movie_subtitle_font:''; /* jsNotoSubtitleAllowlist: 'notoevil' must not blank select or trigger css load */ ensureNotoCss(document.getElementById('set_movie_subtitle_font').value);
@@ -4765,6 +4774,8 @@ async function saveSettings(){if(settingsSaving){clog('settings save busy blocke
  chat_cap:strictDomNum('set_cap'), /* jsSettingsNumStrict */
  input_send_mode:inputSendMode,persona_model:document.getElementById('set_persona_model')?.value, /* personaModelSetting: undefined on non-operator renders is dropped from the JSON body, leaving the stored value untouched */
  waitfx_effect:document.getElementById('set_waitfx_effect')?.value, /* waitFxSetting */
+ waitfx_interval:wfxIntervalSec, /* waitFxIntervalSetting */
+ font_color:magiFontColor, /* fontColorSetting */
  image_templates:imageTemplates,image_template_id:imageTemplateId,image_touches:imageTouches,image_touch_id:imageTouchId,
  movie_duration_sec:strictDomNum('set_movie_duration')||30, /* jsSettingsNumStrict: '1e999' duration must fall back to 30 */
  movie_subtitles:document.getElementById('set_movie_subtitles').value==='1',
@@ -4777,6 +4788,8 @@ async function saveSettings(){if(settingsSaving){clog('settings save busy blocke
  lsSet('magiBrightnessLocal',String(magiBrightness.local));
  lsSet('magiInputSendMode',inputSendMode);persistFont();}catch(e){try{clog('settings persist storage-error'+errReason(e));}catch(_){}} /* jsSettingsPersistReason */
  if(typeof st.waitfx_effect==='string')wfxApplySetting(st.waitfx_effect); /* waitFxSetting */
+ if(typeof st.waitfx_interval==='number')wfxApplyInterval(st.waitfx_interval); /* waitFxIntervalSetting */
+ if(typeof st.font_color==='string'){magiFontColor=/^#[0-9a-fA-F]{6}$/.test(st.font_color)?st.font_color.toLowerCase():'';applyFontColor();} /* fontColorSetting */
  snapshotSettings();clog('settings saved');hideSettings();
  }catch(e){clog('settings save save-error'+errReason(e));const _smf=document.getElementById('setmsg');if(_smf)_smf.textContent='保存できませんでした'+errReason(e);}finally{settingsSaving=false;}} /* settingsSaveFailVisible */
 function revertSettings(){if(!settingsSnapshot){clog('settings revert no-snapshot blocked'+errReason({error:'復元用スナップショットがありません',error_code:'validation'}));return;} /* jsRevertGuardReason */const sn=settingsSnapshot;
@@ -4789,6 +4802,8 @@ function revertSettings(){if(!settingsSnapshot){clog('settings revert no-snapsho
  applyBrightness();if(sn.font){magiFont.family=sn.font.family;magiFont.size=sn.font.size;applyFont();persistFont();}if(sn.input_send_mode)applyInputSendMode(sn.input_send_mode);
  if(sn.persona_model!==undefined){const _rpm=document.getElementById('set_persona_model');if(_rpm)_rpm.value=sn.persona_model==='codex'?'codex':'local';} /* personaModelSetting */
  if(sn.waitfx_effect!==undefined){const _rwf=document.getElementById('set_waitfx_effect');const _wv=(typeof sn.waitfx_effect==='string'&&(sn.waitfx_effect==='random'||WFX_NAMES.indexOf(sn.waitfx_effect)>=0))?sn.waitfx_effect:'random';if(_rwf)_rwf.value=_wv;wfxApplySetting(_wv);} /* waitFxSetting */
+ if(sn.waitfx_interval!==undefined)wfxApplyInterval(sn.waitfx_interval); /* waitFxIntervalSetting */
+ if(sn.font_color!==undefined){magiFontColor=sn.font_color;applyFontColor();} /* fontColorSetting */
  if(Array.isArray(sn.image_templates)){imageTemplates= /* jsRevertDefArraySafe: non-array snapshot list must not crash render/create */JSON.parse(JSON.stringify(sn.image_templates));
   imageTemplateId=typeof sn.image_template_id==='string'?sn.image_template_id:''; /* jsRevertSnapshotStrict: object id must not poison state */renderTemplates();}
  if(Array.isArray(sn.image_touches))imageTouches= /* jsRevertDefArraySafe */JSON.parse(JSON.stringify(sn.image_touches));
@@ -4820,15 +4835,21 @@ function onBrightnessInput(el){applyBrightness(strictNumStr(el.value));} /* jsDi
 applyBrightness();
 const MAGI_FONTS={sans:'"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic UI","Yu Gothic",Meiryo,sans-serif',yugothic:'"Yu Gothic UI","Yu Gothic","Hiragino Kaku Gothic ProN",Meiryo,sans-serif',hiragino:'"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic",Meiryo,sans-serif',meiryo:'Meiryo,"Yu Gothic UI","Hiragino Kaku Gothic ProN",sans-serif',mincho:'"Yu Mincho","Hiragino Mincho ProN","MS PMincho",serif',mono:'ui-monospace,Menlo,Consolas,"Courier New",monospace',notosansjp:'"Noto Sans JP","Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif',notoserifjp:'"Noto Serif JP","Yu Mincho","Hiragino Mincho ProN",serif',notosansmono:'"Noto Sans Mono","Noto Sans JP",ui-monospace,Menlo,Consolas,monospace',notosans:'"Noto Sans","Noto Sans JP","Hiragino Kaku Gothic ProN",sans-serif',notoserif:'"Noto Serif","Noto Serif JP","Yu Mincho",serif',notosansmonocjkjp:'"Noto Sans Mono CJK JP","Noto Sans Mono",ui-monospace,Menlo,Consolas,monospace',zenmarugothic:'"Zen Maru Gothic","Noto Sans JP",sans-serif',mplusrounded:'"M PLUS Rounded 1c","Noto Sans JP",sans-serif',kosugimaru:'"Kosugi Maru","Noto Sans JP",sans-serif',hachimarupop:'"Hachi Maru Pop","Noto Sans JP",sans-serif',mochiypopone:'"Mochiy Pop One","Noto Sans JP",sans-serif',kiwimaru:'"Kiwi Maru","Noto Sans JP",serif',yuseimagic:'"Yusei Magic","Noto Sans JP",sans-serif',kaiseidecol:'"Kaisei Decol","Noto Sans JP",serif',mplus1p:'"M PLUS 1p","Noto Sans JP",sans-serif',bizudpgothic:'"BIZ UDPGothic","Noto Sans JP",sans-serif',delagothicone:'"Dela Gothic One","Noto Sans JP",sans-serif',darumadrop:'"Darumadrop One","Noto Sans JP",sans-serif',dotgothic16:'"DotGothic16","Noto Sans JP",sans-serif',kleeone:'"Klee One","Noto Sans JP",sans-serif',yomogi:'"Yomogi","Noto Sans JP",sans-serif',zenkurenaido:'"Zen Kurenaido","Noto Sans JP",sans-serif',yujisyuku:'"Yuji Syuku","Noto Sans JP",serif',yujiboku:'"Yuji Boku","Noto Sans JP",serif',yujimai:'"Yuji Mai","Noto Sans JP",serif',newtegomin:'"New Tegomin","Noto Sans JP",serif',reggaeone:'"Reggae One","Noto Sans JP",sans-serif',rampartone:'"Rampart One","Noto Sans JP",sans-serif',shipporiminchob1:'"Shippori Mincho B1","Noto Sans JP",serif',zenoldmincho:'"Zen Old Mincho","Noto Sans JP",serif'};function ensureNotoCss(k){if(!['notosansjp','notoserifjp','notosansmono','notosans','notoserif','notosansmonocjkjp'].includes(k)&&!['zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'].includes(k))return; /* jsEnsureFontCssGuard: standard/empty/tampered font must not load noto.css */const extra=['zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'];const isExtra=extra.includes(k);const id=isExtra?'magi-font-'+k:'magi-noto-css';if(!document.getElementById(id)){const l=document.createElement('link');l.id=id;l.rel='stylesheet';l.href=isExtra?'fonts/extra/'+k+'.css':'fonts/noto.css';l.onerror=()=>{try{clog('font css load failed '+k+errReason({error:'フォントCSS読込失敗',error_code:'font_css_load'}));}catch(_){} l.remove();}; /* jsFontCssReason: failed load must leave reason and allow retry */document.head.appendChild(l);}}function notoFontStack(k){return Object.prototype.hasOwnProperty.call(MAGI_FONTS,k)?MAGI_FONTS[k]:'';}
 const magiFont={family:'sans',size:16};
+let magiFontColor=''; /* fontColorSetting: '' = theme default; otherwise #rrggbb overriding the main text color */
+function applyFontColor(){const v=(typeof magiFontColor==='string'&&/^#[0-9a-fA-F]{6}$/.test(magiFontColor))?magiFontColor.toLowerCase():'';magiFontColor=v;if(v)document.documentElement.style.setProperty('--magi-font-color',v);else document.documentElement.style.removeProperty('--magi-font-color');const ci=document.getElementById('set_font_color');if(ci){const disp=v||(document.body.classList.contains('mode-open')?'#3d3428':'#e2e8f0');if(ci.value!==disp)ci.value=disp;}} /* fontColorSetting */
+function onFontColorInput(el){magiFontColor=el.value;applyFontColor();} /* fontColorSetting */
+function onFontColorReset(){magiFontColor='';applyFontColor();} /* fontColorSetting */
 try{const _ff2=lsGet('magiFontFamily');if(Object.prototype.hasOwnProperty.call(MAGI_FONTS,_ff2))magiFont.family=_ff2;const _fs2=strictIntStr(lsGet('magiFontSize')); /* jsStrictIntParse */if(_fs2>=12&&_fs2<=24)magiFont.size=_fs2;}catch(e){try{clog('font load storage-error'+errReason(e));}catch(_){}} /* jsInitialLoadReason */
 function applyFont(){if(!Object.prototype.hasOwnProperty.call(MAGI_FONTS,magiFont.family))magiFont.family='sans';magiFont.size=Math.max(12,Math.min(24,Math.round(strictNum(magiFont.size))||16)); /* jsDisplayNumStrict */
  ensureNotoCss(magiFont.family);document.documentElement.style.setProperty('--magi-font-family',MAGI_FONTS[magiFont.family]);
  document.documentElement.style.setProperty('--magi-font-scale',magiFont.size/16);
  const sel=document.getElementById('set_font_family');if(sel&&sel.value!==magiFont.family)sel.value=magiFont.family;
- const sl=document.getElementById('set_font_size'),vl=document.getElementById('set_font_size_val');
- if(sl&&strictNumStr(sl.value)!==magiFont.size)sl.value=magiFont.size;if(vl)vl.textContent=magiFont.size+'px';} /* jsDisplayNumStrict */
+ const sl=document.getElementById('set_font_size'),ni=document.getElementById('set_font_size_num');
+ if(sl&&strictNumStr(sl.value)!==magiFont.size)sl.value=magiFont.size;if(ni&&document.activeElement!==ni&&strictNumStr(ni.value)!==magiFont.size)ni.value=magiFont.size;} /* jsDisplayNumStrict */
 function onFontFamilyChange(el){magiFont.family=el.value;applyFont();}
 function onFontSizeInput(el){magiFont.size=strictNumStr(el.value);applyFont();} /* jsDisplayNumStrict */
+function onFontSizeNumInput(el){const n=strictNumStr(el.value);if(Number.isFinite(n)&&n>=12&&n<=24){magiFont.size=n;applyFont();}} /* jsDisplayNumStrict: live-apply only while the typed value is in range; the slider and preview follow via applyFont */
+function onFontSizeNumChange(el){const n=strictNumStr(el.value);magiFont.size=Number.isFinite(n)?n:16;applyFont();el.value=magiFont.size;} /* jsDisplayNumStrict: on commit, applyFont clamps into 12-24 and the field is rewritten to the effective value */
 function persistFont(){try{lsSet('magiFontFamily',magiFont.family);lsSet('magiFontSize',String(magiFont.size));}catch(e){try{clog('font persist storage-error'+errReason(e));}catch(_){}}} /* jsSettingsPersistReason */
 applyFont();
 function renderMode(m){if(m!=='open'&&m!=='local'){clog('mode switch invalid blocked'+errReason({error:'モード指定が不正です',error_code:'validation'}));return;} /* jsModeGuardReason */magiMode=m;applyModeTheme(m);applyBrightness();try{lsSet('magiMode',m);}catch(e){try{clog('mode persist storage-error'+errReason(e));}catch(_){}} /* jsSettingsPersistReason */
@@ -6399,6 +6420,10 @@ const WFX_PHRASES=['穂を揃えています','麦踏み中です','麦が風に
 const WFX_NAMES=['wheat','fumie','moonorbit','dots','ring','dualring','particles','ripple','bubbles','hourglass','grid','equalizer','morph','dice','robot','cat','coffee','phrase','daynight','season','paperplane'];
 const WFX_LABELS={random:'ランダム',wheat:'麦の穂',fumie:'麦踏み',moonorbit:'月と星の周回',dots:'三点ドット',ring:'円環',dualring:'二重リング',particles:'粒子の集合',ripple:'波紋',bubbles:'泡',hourglass:'砂時計',grid:'グリッド',equalizer:'イコライザー',morph:'モーフィング',dice:'サイコロ',robot:'ロボット',cat:'猫',coffee:'コーヒーの湯気',phrase:'一言',daynight:'太陽と月',season:'季節',paperplane:'紙飛行機'}; /* waitFxSetting */
 let wfxCurrent='',wfxLast='',wfxLastPhrase='',wfxTimer=null,wfxFixed='random'; /* waitFxSetting: 'random' or one fixed effect name from settings */
+const WFX_INTERVALS=[5,10,15,20,30,45,60,90,120,180]; let wfxIntervalSec=15; /* waitFxIntervalSetting: random-mode rotation interval seconds; default 15 */
+function wfxIntervalMs(){return (WFX_INTERVALS.indexOf(wfxIntervalSec)>=0?wfxIntervalSec:15)*1000;} /* waitFxIntervalSetting */
+function wfxApplyInterval(v){const n=(typeof v==='number')?v:parseInt(v,10);wfxIntervalSec=(WFX_INTERVALS.indexOf(n)>=0)?n:15;const sel=document.getElementById('set_waitfx_interval');if(sel)sel.value=String(wfxIntervalSec);if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;const el=document.getElementById('waitfx');if(el&&el.style.display!=='none'&&wfxFixed==='random')wfxTimer=setInterval(wfxRotate,wfxIntervalMs());}} /* waitFxIntervalSetting: preview applies at once; a running random rotation restarts on the new interval */
+function wfxIntervalChanged(el){wfxApplyInterval(parseInt(el.value,10));} /* waitFxIntervalSetting */
 function waitFxPick(){if(wfxFixed!=='random'&&WFX_NAMES.indexOf(wfxFixed)>=0)return wfxFixed; /* waitFxSetting */
 if(WFX_NAMES.length<2)return WFX_NAMES[0]||'';let n='',guard=0;do{n=WFX_NAMES[Math.floor(Math.random()*WFX_NAMES.length)];guard++;}while(guard<40&&(n===wfxCurrent||n===wfxLast));return n;}
 function wfxPhrasePick(){let p='',guard=0;do{p=WFX_PHRASES[Math.floor(Math.random()*WFX_PHRASES.length)];guard++;}while(guard<40&&p===wfxLastPhrase);wfxLastPhrase=p;return p;}
@@ -6439,9 +6464,9 @@ function waitFxHtml(name){
 function wfxShow(){const el=document.getElementById('waitfx');if(!el)return;const n=waitFxPick();wfxLast=wfxCurrent;wfxCurrent=n;el.innerHTML=waitFxHtml(n);if(el.style.display==='none'){el.style.display='flex';const h=document.querySelector('.chathistory');if(h)h.scrollTop=h.scrollHeight;}try{clog('waitfx '+n);}catch(_){} /* jsWaitFxTrace */}
 function wfxRotate(){if(wfxCurrent)wfxShow();}
 function waitFxSync(waiting){const el=document.getElementById('waitfx');if(!el)return;
- if(waiting){if(el.style.display==='none'||!wfxCurrent||(wfxFixed!=='random'&&wfxCurrent!==wfxFixed))wfxShow();if(wfxFixed==='random'){if(!wfxTimer)wfxTimer=setInterval(wfxRotate,15000);}else if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}
+ if(waiting){if(el.style.display==='none'||!wfxCurrent||(wfxFixed!=='random'&&wfxCurrent!==wfxFixed))wfxShow();if(wfxFixed==='random'){if(!wfxTimer)wfxTimer=setInterval(wfxRotate,wfxIntervalMs());}else if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}
  else{if(el.style.display!=='none'){el.style.display='none';el.innerHTML='';}if(wfxCurrent){wfxLast=wfxCurrent;wfxCurrent='';}if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}}
-function wfxApplySetting(v){wfxFixed=(typeof v==='string'&&(v==='random'||WFX_NAMES.indexOf(v)>=0))?v:'random';wfxPickerSync();const el=document.getElementById('waitfx');if(!el||el.style.display==='none')return;if(wfxFixed!=='random'){if(wfxCurrent!==wfxFixed)wfxShow();if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}else if(!wfxTimer)wfxTimer=setInterval(wfxRotate,15000);} /* waitFxSetting */
+function wfxApplySetting(v){wfxFixed=(typeof v==='string'&&(v==='random'||WFX_NAMES.indexOf(v)>=0))?v:'random';wfxPickerSync();const el=document.getElementById('waitfx');if(!el||el.style.display==='none')return;if(wfxFixed!=='random'){if(wfxCurrent!==wfxFixed)wfxShow();if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}else if(!wfxTimer)wfxTimer=setInterval(wfxRotate,wfxIntervalMs());} /* waitFxSetting */
 /* waitFxPicker: animated preview picker in display settings. The hidden
    select keeps holding the value, so snapshot/load/save/revert are unchanged;
    the picker mirrors it and writes back on click (preview applies at once). */
