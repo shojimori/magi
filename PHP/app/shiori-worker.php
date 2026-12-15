@@ -21,6 +21,17 @@
 // 追記型（UPDATE/DELETE をトリガで遮断）。実行権は世代番号＋リースで
 // 原子的に取得し、結果が分からない場合は「結果不明」として再実行しない。
 //
+// 審議モード（2026-12-15、Mori指示「栞でもできるようにしておいて」）:
+// 指示文が審議を求めている場合（「審議」「多数決」「視点」等の語を含む）は、
+// MAGI統括の手順（共有知識 wiki/magi-orchestration.md を正本とし、その
+// プロンプト用要点を文脈として必ず読み込む）に従い、栞が統括者として
+// 審議を進める。視点の異なるタスクを local スロットへ順に投入し
+// （3視点×第1ラウンド＋反論の第2ラウンド、すべて mode='closed'）、
+// 最後に栞自身の呼び出しで票決整理と統合案を作って書き戻す。進行状態は
+// shiori_instructions.delib_state に都度保存し、途中経過と投入した
+// サブタスクはすべて shiori_audit に残す。能力は閉域内での推論と
+// 文章生成のみで、通常の往復と同じく外部への経路は持たない。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -37,6 +48,7 @@ const SHIORI_LEASE_SECONDS = 900;
 const SHIORI_WAIT_SECONDS = 600;   // 1回の run でタスク完了を待つ上限（超過時は次回 run が継続）
 const SHIORI_RESULT_CAP = 10000;
 const SHIORI_ENQUEUE_MAX_ATTEMPTS = 10;
+const SHIORI_DELIB_RUN_BUDGET_SECONDS = 1200; // 審議モードで1回の run が進行に使う上限（超過時は次のサブタスクを投入済みにして継続待ちを返す）
 
 function shiori_now_str(): string
 {
@@ -78,6 +90,17 @@ function shiori_ensure_schema(PDO $db): void
     $db->exec("CREATE TRIGGER IF NOT EXISTS shiori_audit_no_update BEFORE UPDATE ON shiori_audit BEGIN SELECT RAISE(ABORT,'shiori_audit is append-only'); END");
     $db->exec("CREATE TRIGGER IF NOT EXISTS shiori_audit_no_delete BEFORE DELETE ON shiori_audit BEGIN SELECT RAISE(ABORT,'shiori_audit is append-only'); END");
     $db->exec("CREATE TABLE IF NOT EXISTS shiori_meta(key TEXT PRIMARY KEY,value TEXT)");
+    // 審議モードの進行状態（delib_state）は後付けの列のため、無ければ足す。
+    $hasDelib = false;
+    foreach ($db->query("PRAGMA table_info(shiori_instructions)")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        if (($c['name'] ?? '') === 'delib_state') {
+            $hasDelib = true;
+            break;
+        }
+    }
+    if (!$hasDelib) {
+        $db->exec("ALTER TABLE shiori_instructions ADD COLUMN delib_state TEXT");
+    }
 }
 
 function shiori_actor(string $default): string
@@ -527,6 +550,332 @@ function shiori_task_row(int $taskId): ?array
     return $row ?: null;
 }
 
+// closed タスクの完了を待つ（リースを延長しながら）。単発の往復と審議
+// モードのサブタスクで同じ規則を使う。
+// 戻り値: ['outcome'=>'done','result'=>string] / ['outcome'=>'empty']
+//         / ['outcome'=>'failed','finish_kind'=>string]
+//         / ['outcome'=>'missing'] / ['outcome'=>'waiting']
+function shiori_poll_task(PDO $db, array $row, int $taskId): array
+{
+    $insId = (int) $row['id'];
+    $deadline = time() + SHIORI_WAIT_SECONDS;
+    $lastBeat = time();
+    while (true) {
+        $t = null;
+        try {
+            $t = shiori_task_row($taskId);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'shiori task poll stage=read class=' . get_class($e) . "\n");
+        }
+        if ($t === null) {
+            return ['outcome' => 'missing'];
+        }
+        $status = (string) $t['status'];
+        if ($status === 'done') {
+            $result = trim((string) ($t['result'] ?? ''));
+            if ($result === '') {
+                return ['outcome' => 'empty'];
+            }
+            return ['outcome' => 'done', 'result' => $result];
+        }
+        if ($status !== 'queued' && $status !== 'running') {
+            return ['outcome' => 'failed', 'finish_kind' => (string) ($t['finish_kind'] ?? '')];
+        }
+        if (time() >= $deadline) {
+            $db->prepare("UPDATE shiori_instructions SET lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
+                ->execute([time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
+            return ['outcome' => 'waiting'];
+        }
+        if (time() - $lastBeat >= 60) {
+            $lastBeat = time();
+            $db->prepare("UPDATE shiori_instructions SET lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
+                ->execute([time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
+        }
+        sleep(2);
+    }
+}
+
+// 指示文が審議を求めているか（審議モードの発動条件）。
+function shiori_is_deliberation(string $body): bool
+{
+    foreach (['審議', '多数決', '視点'] as $kw) {
+        if (mb_strpos($body, $kw) !== false) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// MAGI統括の手順ページ（共有知識 wiki/magi-orchestration.md）のプロンプト用
+// 要点（ORCH_PROMPT_BEGIN/END マーカーの間）を読み込む。審議モードでは
+// 必ず文脈として含める。マーカーが無ければ先頭部分で代用し、ページ自体が
+// 読めない場合は最小の手順文で代用する（審議そのものは止めない）。
+function shiori_load_orchestration(): string
+{
+    try {
+        $content = @file_get_contents(MAGI_WIKI_DIR . '/magi-orchestration.md');
+        if (is_string($content) && $content !== '') {
+            $beginMark = '<!-- ORCH_PROMPT_BEGIN -->';
+            $endMark = '<!-- ORCH_PROMPT_END -->';
+            $begin = strpos($content, $beginMark);
+            $end = strpos($content, $endMark);
+            if ($begin !== false && $end !== false && $end > $begin) {
+                $text = trim(substr($content, $begin + strlen($beginMark), $end - $begin - strlen($beginMark)));
+                if ($text !== '') {
+                    return $text;
+                }
+            }
+            return mb_substr($content, 0, 3000);
+        }
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori orchestration stage=read class=' . get_class($e) . "\n");
+    }
+    return 'あなたはMAGIの統括者です。問題を論点に分解し、利益相反する3視点で「第1ラウンドの主張→反論・修正の第2ラウンド→論点ごとの多数決→統合案」の順で進めてください。主張には根拠タグ[数値][事例][論理][不在の推定]と確度（A: 十分な裏付け／B: 合理的な裏付け／C: 仮説・推論／D: 裏付け不足）を付け、立証責任は断定する側に置いてください。';
+}
+
+// 審議の3視点（ローカル側の既定の枠組み。各視点の呼び出しの中で、議題に
+// 合わせて立場を具体化させる）。
+function shiori_delib_viewpoints(): array
+{
+    return [
+        ['label' => '推進の視点', 'stance' => '対象から得られる利益と実現可能性を最大化する立場。前に進めるための条件を具体化し、機会損失を重く見る。'],
+        ['label' => '慎重の視点', 'stance' => 'リスクと損失、取り返しのつかなさを最小化する立場。失敗の経路と歯止めを具体化し、確かでない前提には踏み込まない。'],
+        ['label' => '当事者の視点', 'stance' => 'その決定の影響を実際に受ける側の立場。現場の負担、納得感、続けられるかどうかを重視する。'],
+    ];
+}
+
+// 審議のステップ列: 第1ラウンド（視点0〜2）→第2ラウンド（同）→統合。
+function shiori_delib_steps(): array
+{
+    return ['r1-0', 'r1-1', 'r1-2', 'r2-0', 'r2-1', 'r2-2', 'integrate'];
+}
+
+function shiori_delib_step_label(string $step): string
+{
+    if ($step === 'integrate') {
+        return '統合';
+    }
+    $round = str_starts_with($step, 'r1-') ? '第1ラウンド' : '第2ラウンド';
+    $vps = shiori_delib_viewpoints();
+    $idx = (int) substr($step, 3);
+    return $round . '（' . ($vps[$idx]['label'] ?? ('視点' . ($idx + 1))) . '）';
+}
+
+// 審議の各ステップのプロンプトを組み立てる: [ペルソナ（ペルソナWikiから
+// 固定文）]＋[統括手順（共有知識）]＋[議題とステップ固有の材料・指示]。
+function shiori_delib_build_prompt(string $step, string $body, array $delib, string $persona, string $orch): string
+{
+    $prompt = '';
+    if ($persona !== '') {
+        $prompt .= "【ペルソナ】\n" . $persona . "\n\n";
+    }
+    if ($orch !== '') {
+        $prompt .= "【統括手順（共有知識 magi-orchestration.md）】\n" . $orch . "\n\n";
+    }
+    $prompt .= "【議題】\n" . $body . "\n\n";
+    $vps = shiori_delib_viewpoints();
+    if (str_starts_with($step, 'r1-') || str_starts_with($step, 'r2-')) {
+        $idx = (int) substr($step, 3);
+        $vp = $vps[$idx];
+        $prompt .= "【あなたの視点】\n" . $vp['label'] . ': ' . $vp['stance'] . "\n\n";
+        if (str_starts_with($step, 'r1-')) {
+            $prompt .= '上記の議題について、あなたの視点の立場を徹底して検討してください。議題に合わせて自分の立場を具体化し、論点ごとに賛否と根拠（根拠タグ[数値][事例][論理][不在の推定]と確度A〜D）を示してください。不確かな数値は仮説と明記し、証明できない点はその旨と推定根拠を示してください。これは第1ラウンドの主張です。検討は手短に済ませ、回答本文を優先して、1500字以内で述べてください。';
+        } else {
+            $own = (string) ($delib['r1'][$idx] ?? '');
+            $prompt .= "【自分の第1ラウンドの主張】\n" . mb_substr($own, 0, 1400) . "\n\n【他の視点の主張（抜粋）】\n";
+            foreach ($vps as $j => $ovp) {
+                if ($j === $idx) {
+                    continue;
+                }
+                $prompt .= '― ' . $ovp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, 700) . "\n\n";
+            }
+            $prompt .= '他の視点の主張を踏まえ、反論と修正案を出してください。同意できる点は認め、自分の立場を更新した最終主張を示してください。根拠タグと確度は維持し、検討は手短に済ませ、回答本文を優先して、1500字以内で述べてください。これは第2ラウンド（反論・修正）です。';
+        }
+        return $prompt;
+    }
+    // integrate: 統括者として票決整理と統合案を作る。
+    // ローカルLLMの文脈上限（8192トークン）に収めるため、材料は第2ラウンドの
+    // 最終主張を主とし、第1ラウンドは要点の抜粋に留める。初回の統合が
+    // 空振りした場合は integrate_retry でさらに切り詰める。
+    $retry = !empty($delib['integrate_retry']);
+    $r1Cap = $retry ? 150 : 250;
+    $r2Cap = $retry ? 600 : 1000;
+    $prompt .= "【第1ラウンドの主張（抜粋）】\n";
+    foreach ($vps as $j => $vp) {
+        $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r1'][$j] ?? ''), 0, $r1Cap) . "\n\n";
+    }
+    $prompt .= "【第2ラウンドの最終主張】\n";
+    foreach ($vps as $j => $vp) {
+        $prompt .= '― ' . $vp['label'] . "\n" . mb_substr((string) ($delib['r2'][$j] ?? ''), 0, $r2Cap) . "\n\n";
+    }
+    $prompt .= 'あなたは統括者です。論点ごとに3視点の賛否を整理し、多数決を取ってください（割れた論点は票数と理由を明示し、同点の場合はハイブリッド案や再判定を結論にしてください）。そのうえで統合案を作成し、少数意見の懸念も残してください。ご主人様への最終回答として、そのまま提示できる形で書いてください。検討は手短に済ませ、回答本文を優先し、2000字以内でまとめてください。';
+    return $prompt;
+}
+
+// 審議の進行状態と現在のサブタスクIDを保存する（監査と同一トランザクション）。
+function shiori_delib_save(PDO $db, array $row, array $delib, string $actor, ?string $auditEvent, ?array $auditDetail): void
+{
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $st = $db->prepare("UPDATE shiori_instructions SET delib_state=?,task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?");
+        $json = json_encode($delib, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        $st->bindValue(1, $json === false ? '{}' : $json, PDO::PARAM_STR);
+        if (isset($delib['current_task_id']) && $delib['current_task_id'] !== null) {
+            $st->bindValue(2, (int) $delib['current_task_id'], PDO::PARAM_INT);
+        } else {
+            $st->bindValue(2, null, PDO::PARAM_NULL);
+        }
+        $st->bindValue(3, time() + SHIORI_LEASE_SECONDS, PDO::PARAM_INT);
+        $st->bindValue(4, shiori_now_str(), PDO::PARAM_STR);
+        $st->bindValue(5, (int) $row['id'], PDO::PARAM_INT);
+        $st->bindValue(6, (string) $row['execution_id'], PDO::PARAM_STR);
+        $st->bindValue(7, (int) $row['generation'], PDO::PARAM_INT);
+        $st->execute();
+        if ($auditEvent !== null) {
+            shiori_audit($db, (int) $row['id'], 'op-' . (int) $row['id'] . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, $auditEvent, $auditDetail);
+        }
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+        throw $e;
+    }
+}
+
+// 審議モードの実行: 視点タスクを順に投入し（3視点×2ラウンド）、最後に
+// 統合の呼び出しで票決整理と統合案を作って通常どおり書き戻す。進行状態は
+// delib_state に都度保存され、run をまたいでも（継続ピックアップにより）
+// 再開できる。投入済みタスクの結果が分からない場合は単発の往復と同じく
+// 「結果不明」として再実行しない。
+function shiori_run_deliberation(PDO $db, array $row, string $actor): int
+{
+    $insId = (int) $row['id'];
+    $body = (string) $row['body'];
+    $delib = null;
+    if (!empty($row['delib_state'])) {
+        $d = json_decode((string) $row['delib_state'], true);
+        if (is_array($d) && ($d['mode'] ?? '') === 'deliberation') {
+            $delib = $d;
+        }
+    }
+    if ($delib === null) {
+        $vps = shiori_delib_viewpoints();
+        $delib = [
+            'mode' => 'deliberation',
+            'step' => 0,
+            'viewpoints' => array_map(fn($v) => $v['label'], $vps),
+            'r1' => [],
+            'r2' => [],
+            'subtasks' => [],
+            'current_task_id' => null,
+        ];
+        shiori_delib_save($db, $row, $delib, $actor, 'deliberation_started', ['viewpoints' => $delib['viewpoints']]);
+    }
+    [$persona, $personaVersion] = shiori_load_persona();
+    $orch = shiori_load_orchestration();
+    $steps = shiori_delib_steps();
+    $runStart = time();
+    while (true) {
+        $stepIdx = (int) ($delib['step'] ?? 0);
+        if ($stepIdx >= count($steps)) {
+            // 統合まで終わっているのに未完了という不整合は、結果不明として扱う。
+            shiori_finish($db, $row, 'unknown', null, '審議の進行状態を確認できなかったため、結果不明として記録しました', $actor, 'unknown');
+            shiori_notify_updated((int) $row['chat_id']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unknown', 'reason' => 'delib_state_inconsistent'], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
+        }
+        $step = $steps[$stepIdx];
+        if (empty($delib['current_task_id'])) {
+            $prompt = shiori_delib_build_prompt($step, $body, $delib, $persona, $orch);
+            $r = shiori_enqueue_closed($prompt);
+            if ($r['stage'] === 'not_sent') {
+                if ((int) $row['attempts'] >= SHIORI_ENQUEUE_MAX_ATTEMPTS && empty($delib['subtasks'])) {
+                    shiori_finish($db, $row, 'failed', null, 'デーモンへ接続できなかったため実行できませんでした', $actor, 'failed');
+                    shiori_notify_updated((int) $row['chat_id']);
+                    echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'daemon_unreachable'], JSON_UNESCAPED_UNICODE) . "\n";
+                } else {
+                    // 進行状態は delib_state に残る。claim し直して再開する。
+                    shiori_release_claim($db, $row, $actor);
+                    echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'released', 'reason' => 'daemon_unreachable', 'deliberation' => true, 'step' => $step], JSON_UNESCAPED_UNICODE) . "\n";
+                }
+                return 0;
+            }
+            if ($r['stage'] !== 'enqueued') {
+                shiori_finish($db, $row, 'unknown', null, 'タスク投入の応答を確認できなかったため、結果不明として記録しました', $actor, 'unknown');
+                shiori_notify_updated((int) $row['chat_id']);
+                echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unknown', 'reason' => 'enqueue_unconfirmed'], JSON_UNESCAPED_UNICODE) . "\n";
+                return 0;
+            }
+            $taskId = (int) $r['id'];
+            $delib['current_task_id'] = $taskId;
+            $delib['subtasks'][] = $taskId;
+            $row['task_id'] = $taskId;
+            shiori_delib_save($db, $row, $delib, $actor, 'deliberation_task_enqueued', ['step' => $step, 'task_id' => $taskId, 'persona' => $personaVersion]);
+            if (time() - $runStart >= SHIORI_DELIB_RUN_BUDGET_SECONDS) {
+                echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'deliberating', 'step' => $step, 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
+                return 0;
+            }
+        }
+        $taskId = (int) $delib['current_task_id'];
+        $res = shiori_poll_task($db, $row, $taskId);
+        if ($res['outcome'] === 'waiting') {
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'deliberating', 'step' => $step, 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
+        }
+        if ($res['outcome'] === 'missing') {
+            shiori_finish($db, $row, 'unknown', null, '投入したタスクを確認できなかったため、結果不明として記録しました', $actor, 'unknown');
+            shiori_notify_updated((int) $row['chat_id']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unknown', 'reason' => 'task_row_missing'], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
+        }
+        if ($res['outcome'] === 'empty' || $res['outcome'] === 'failed') {
+            $isEmpty = $res['outcome'] === 'empty' || (string) ($res['finish_kind'] ?? '') === 'empty_result';
+            if ($step === 'integrate' && $isEmpty && empty($delib['integrate_retry'])) {
+                // 統合は材料が最大で、ローカルLLMの推論が文脈上限に達して
+                // 本文が空になることがある（実測: 8192トークン上限）。
+                // 材料をさらに切り詰めて、1回だけ投入し直す。
+                $delib['integrate_retry'] = true;
+                $delib['current_task_id'] = null;
+                $row['task_id'] = null;
+                shiori_delib_save($db, $row, $delib, $actor, 'deliberation_integrate_retry', ['task_id' => $taskId]);
+                continue;
+            }
+            $fk = (string) ($res['finish_kind'] ?? '');
+            $msg = $res['outcome'] === 'empty'
+                ? '審議の' . shiori_delib_step_label($step) . 'でローカルLLMの応答が空でした'
+                : '審議の' . shiori_delib_step_label($step) . 'でローカルLLMタスクが失敗しました' . ($fk !== '' ? '（' . $fk . '）' : '');
+            shiori_finish($db, $row, 'failed', null, $msg, $actor, 'failed');
+            shiori_notify_updated((int) $row['chat_id']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'delib_task_failed', 'step' => $step], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
+        }
+        // done
+        $text = (string) $res['result'];
+        if ($step === 'integrate') {
+            $db->exec('BEGIN IMMEDIATE');
+            try {
+                shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'deliberation_integrated', ['subtasks' => $delib['subtasks'], 'viewpoints' => $delib['viewpoints']]);
+                $db->exec('COMMIT');
+            } catch (Throwable $e) {
+                try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+                throw $e;
+            }
+            shiori_finish($db, $row, 'succeeded', $text, null, $actor, 'succeeded');
+            shiori_notify_updated((int) $row['chat_id']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'succeeded', 'deliberation' => true, 'subtasks' => $delib['subtasks']], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
+        }
+        if (str_starts_with($step, 'r1-')) {
+            $delib['r1'][(int) substr($step, 3)] = $text;
+        } else {
+            $delib['r2'][(int) substr($step, 3)] = $text;
+        }
+        $delib['current_task_id'] = null;
+        $delib['step'] = $stepIdx + 1;
+        $row['task_id'] = null;
+        shiori_delib_save($db, $row, $delib, $actor, 'deliberation_step_done', ['step' => $step, 'task_id' => $taskId]);
+    }
+}
+
 // 結果反映を WebUI へ知らせる（ベストエフォート。失敗しても成否に影響しない）。
 function shiori_notify_updated(int $chatId): void
 {
@@ -577,6 +926,16 @@ function shiori_cmd_run(): int
         }
     }
     $insId = (int) $row['id'];
+    // 審議モード: 進行中の審議（delib_state あり）は必ず審議ドライバへ。
+    // 新規の指示は、審議を求める文面なら審議モードで開始する。
+    $isDelib = false;
+    if (!empty($row['delib_state'])) {
+        $d = json_decode((string) $row['delib_state'], true);
+        $isDelib = is_array($d) && ($d['mode'] ?? '') === 'deliberation';
+    }
+    if ($isDelib || (empty($row['task_id']) && shiori_is_deliberation((string) $row['body']))) {
+        return shiori_run_deliberation($db, $row, $actor);
+    }
     if (empty($row['task_id'])) {
         [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body']);
         $r = shiori_enqueue_closed($prompt);
@@ -612,54 +971,35 @@ function shiori_cmd_run(): int
     }
     // タスクの完了を待つ（リースを延長しながら）。
     $taskId = (int) $row['task_id'];
-    $deadline = time() + SHIORI_WAIT_SECONDS;
-    $lastBeat = time();
-    while (true) {
-        $t = null;
-        try {
-            $t = shiori_task_row($taskId);
-        } catch (Throwable $e) {
-            fwrite(STDERR, 'shiori task poll stage=read class=' . get_class($e) . "\n");
-        }
-        if ($t === null) {
-            shiori_finish($db, $row, 'unknown', null, '投入したタスクを確認できなかったため、結果不明として記録しました', $actor, 'unknown');
-            shiori_notify_updated((int) $row['chat_id']);
-            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unknown', 'reason' => 'task_row_missing'], JSON_UNESCAPED_UNICODE) . "\n";
-            return 0;
-        }
-        $status = (string) $t['status'];
-        if ($status === 'done') {
-            $result = trim((string) ($t['result'] ?? ''));
-            if ($result === '') {
-                shiori_finish($db, $row, 'failed', null, 'ローカルLLMの応答が空でした', $actor, 'failed');
-                echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'empty_result'], JSON_UNESCAPED_UNICODE) . "\n";
-            } else {
-                shiori_finish($db, $row, 'succeeded', $result, null, $actor, 'succeeded');
-                echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'succeeded', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
-            }
-            shiori_notify_updated((int) $row['chat_id']);
-            return 0;
-        }
-        if ($status !== 'queued' && $status !== 'running') {
-            $fk = (string) ($t['finish_kind'] ?? '');
-            shiori_finish($db, $row, 'failed', null, 'ローカルLLMタスクが失敗しました' . ($fk !== '' ? '（' . $fk . '）' : ''), $actor, 'failed');
-            shiori_notify_updated((int) $row['chat_id']);
-            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'task_failed'], JSON_UNESCAPED_UNICODE) . "\n";
-            return 0;
-        }
-        if (time() >= $deadline) {
-            $db->prepare("UPDATE shiori_instructions SET lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
-                ->execute([time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'waiting', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
-            return 0;
-        }
-        if (time() - $lastBeat >= 60) {
-            $lastBeat = time();
-            $db->prepare("UPDATE shiori_instructions SET lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
-                ->execute([time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-        }
-        sleep(2);
+    $res = shiori_poll_task($db, $row, $taskId);
+    if ($res['outcome'] === 'missing') {
+        shiori_finish($db, $row, 'unknown', null, '投入したタスクを確認できなかったため、結果不明として記録しました', $actor, 'unknown');
+        shiori_notify_updated((int) $row['chat_id']);
+        echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unknown', 'reason' => 'task_row_missing'], JSON_UNESCAPED_UNICODE) . "\n";
+        return 0;
     }
+    if ($res['outcome'] === 'empty') {
+        shiori_finish($db, $row, 'failed', null, 'ローカルLLMの応答が空でした', $actor, 'failed');
+        echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'empty_result'], JSON_UNESCAPED_UNICODE) . "\n";
+        shiori_notify_updated((int) $row['chat_id']);
+        return 0;
+    }
+    if ($res['outcome'] === 'failed') {
+        $fk = (string) ($res['finish_kind'] ?? '');
+        shiori_finish($db, $row, 'failed', null, 'ローカルLLMタスクが失敗しました' . ($fk !== '' ? '（' . $fk . '）' : ''), $actor, 'failed');
+        shiori_notify_updated((int) $row['chat_id']);
+        echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'task_failed'], JSON_UNESCAPED_UNICODE) . "\n";
+        return 0;
+    }
+    if ($res['outcome'] === 'done') {
+        shiori_finish($db, $row, 'succeeded', (string) $res['result'], null, $actor, 'succeeded');
+        echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'succeeded', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
+        shiori_notify_updated((int) $row['chat_id']);
+        return 0;
+    }
+    // waiting: 次回 run が継続する。
+    echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'waiting', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
+    return 0;
 }
 
 function shiori_cmd_status(): int
