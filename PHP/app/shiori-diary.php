@@ -6,7 +6,9 @@
 // 'local' スロット（PC0025 の Qwen4 閉域ワーカー）へ mode='closed' タスク
 // として「ペルソナ＋今日の活動材料＋日記を書く依頼」を渡し、栞本人の文面を
 // そのまま受け取る。文面の編集・要約はしない（題の切り分けと、書き込みに
-// 支障がある制御文字の除去のみ行う）。
+// 支障がある制御文字の除去のみ行う）。ただし字形だけは、異体字・旧字体・
+// 他言語字形を標準字形へ機械的に置換する（意味は変えない。Mori決定
+// 2026-12-15。共通処理 GlyphNormalize.php、置換が起きたら生成ログに残す）。
 //
 // ペルソナは shiori-worker.php と同じく、ペルソナWiki
 // （persona-wiki/shiori.md の「プロンプト用ペルソナ」節）から読み込む。
@@ -28,6 +30,7 @@
 declare(strict_types=1);
 
 require_once dirname(__DIR__). '/paths.php';
+require_once __DIR__. '/GlyphNormalize.php';
 
 const DIARY_WAIT_SECONDS = 600;
 
@@ -381,6 +384,16 @@ $result = trim((string) ($t['result']?? ''));
 if ($result === '') {
 return diary_fail('task_empty', ['task_id' => $taskId]);
 }
+// 字形の正規化（題と本文の切り分けの前に、文面全体へ1回だけ適用する）。
+$glyphDetail = null;
+$result = magi_glyph_normalize($result, $glyphDetail);
+if ($glyphDetail !== null) {
+$pairStr = [];
+foreach ($glyphDetail['pairs'] as $p) {
+$pairStr[] = $p[0]. '→'. $p[1]. '×'. $p[2];
+}
+fwrite(STDERR, 'shiori-diary glyph_normalized task_id='. $taskId. ' count='. $glyphDetail['count']. ' pairs='. implode(',', $pairStr). "\n");
+}
 // 題の切り分け（1行目の「題：...」を取り出す。本文はそのまま残す）。
 $title = '';
 $body = $result;
@@ -396,12 +409,16 @@ $body = trim(implode("\n", $lines));
 }
 break;
 }
-echo json_encode([
+$out = [
 'ok' => true,
 'task_id' => $taskId,
 'title' => diary_clean($title),
 'body' => diary_clean($body),
-], JSON_UNESCAPED_UNICODE). "\n";
+];
+if ($glyphDetail !== null) {
+$out['glyph_normalized'] = $glyphDetail;
+}
+echo json_encode($out, JSON_UNESCAPED_UNICODE). "\n";
 return 0;
 }
 if ($status!== 'queued' && $status!== 'running') {
