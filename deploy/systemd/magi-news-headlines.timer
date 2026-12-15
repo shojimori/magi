@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the MAGI WebUI telop news headlines every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00
+RandomizedDelaySec=60
+Persistent=true
+Unit=magi-news-headlines.service
+
+[Install]
+WantedBy=timers.target
