@@ -11,8 +11,10 @@
 //
 // 姉妹間の設計原則（Mori, 2026-12-15）: 知識は全姉妹で共有、能力も共有、
 // ペルソナは分ける。本ワーカーは共有知識（Wiki）を読み取り専用で文脈として
-// 添付する（書き込みはしない）。ペルソナ文言はここに埋め込まない
-// （栞のペルソナは別途審議中）。
+// 添付する（書き込みはしない）。ペルソナはペルソナWiki
+// （persona-wiki/shiori.md の「プロンプト用ペルソナ」節）から読み込んで
+// 固定文として先頭に置く（ペルソナ文言をここに埋め込まない）。ペルソナ
+// Wikiは知識Wikiとは別の置き場であり、知識添付の対象には絶対に含めない。
 //
 // 状態遷移はこのコマンドだけが行う（WebUI は受付のみ）。遷移と監査記録は
 // 同一トランザクションで行い、監査を書けない場合は遷移しない。監査は
@@ -375,12 +377,48 @@ function shiori_ws_read_event($s, string $pending, int $timeoutSec, string $want
     return null;
 }
 
-// 共有知識（Wiki）の文脈を作る。読み取り専用・上限付き・決定的な簡易抽出：
-// 索引の抜粋と、指示文の語と一致したページ（最大2件）の抜粋を添付する。
+// ペルソナをペルソナWiki（persona-wiki/shiori.md）から読み込む。
+// 「プロンプト用ペルソナ」節（PERSONA_PROMPT_BEGIN/END マーカーの間）を
+// 固定文として使う。ペルソナ文言はこのコードに埋め込まない。
+// 戻り値: [ペルソナ文, 版を表すファイル全体のSHA-256（読めない場合はnull）]
+function shiori_load_persona(): array
+{
+    try {
+        $content = @file_get_contents(MAGI_PERSONA_WIKI_DIR . '/shiori.md');
+        if (!is_string($content) || $content === '') {
+            return ['', null];
+        }
+        $beginMark = '<!-- PERSONA_PROMPT_BEGIN -->';
+        $endMark = '<!-- PERSONA_PROMPT_END -->';
+        $begin = strpos($content, $beginMark);
+        $end = strpos($content, $endMark);
+        if ($begin === false || $end === false || $end <= $begin) {
+            return ['', null];
+        }
+        $text = trim(substr($content, $begin + strlen($beginMark), $end - $begin - strlen($beginMark)));
+        if ($text === '') {
+            return ['', null];
+        }
+        return [$text, hash('sha256', $content)];
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori persona stage=read class=' . get_class($e) . "\n");
+        return ['', null];
+    }
+}
+
+// プロンプトを組み立てる: [ペルソナ（ペルソナWikiから固定文）]＋
+// [共有知識（Wiki）の文脈]＋[指示]。
+// 知識の文脈は知識Wiki（MAGI_WIKI_DIR）からのみ作る。読み取り専用・
+// 上限付き・決定的な簡易抽出: 索引の抜粋と、指示文の語と一致したページ
+// （最大2件）の抜粋を添付する。ペルソナWiki（MAGI_PERSONA_WIKI_DIR）は
+// 知識添付の対象に絶対に含めない（置き場所が別であることに加え、抽出時
+// にも実パスで明示的に除外する）。
 // Wiki が読めない場合は文脈なしで続行する（知識の取得失敗で指示を失敗に
-// しない）。戻り値: [プロンプト全体, 添付したWikiファイル名の配列]
+// しない）。戻り値: [プロンプト全体, 添付したWikiファイル名の配列,
+// ペルソナの版ハッシュ（読めない場合はnull）]
 function shiori_build_prompt(string $body): array
 {
+    [$persona, $personaVersion] = shiori_load_persona();
     $used = [];
     $block = '';
     try {
@@ -404,8 +442,14 @@ function shiori_build_prompt(string $body): array
         }
         $terms = array_keys($terms);
         if ($terms !== []) {
+            $personaDir = realpath(MAGI_PERSONA_WIKI_DIR);
             $scored = [];
             foreach (glob($dir . '/*.md') ?: [] as $f) {
+                // ペルソナWiki配下のファイルは知識として添付しない。
+                $rp = realpath($f);
+                if ($personaDir !== false && $rp !== false && str_starts_with($rp, $personaDir . '/')) {
+                    continue;
+                }
                 $name = basename($f);
                 if ($name === 'index.md') {
                     continue;
@@ -433,12 +477,17 @@ function shiori_build_prompt(string $body): array
         }
     } catch (Throwable $e) {
         fwrite(STDERR, 'shiori knowledge stage=read class=' . get_class($e) . "\n");
-        return [$body, []];
+        $block = '';
+        $used = [];
     }
-    if ($block === '') {
-        return [$body, []];
+    $prompt = $body;
+    if ($block !== '') {
+        $prompt = "【共有知識（Wiki）】\n" . $block . "\n【指示】\n" . $body;
     }
-    return ["【共有知識（Wiki）】\n" . $block . "\n【指示】\n" . $body, $used];
+    if ($persona !== '') {
+        $prompt = "【ペルソナ】\n" . $persona . "\n\n" . $prompt;
+    }
+    return [$prompt, $used, $personaVersion];
 }
 
 // closed タスクを daemon 経由で投入する。
@@ -529,7 +578,7 @@ function shiori_cmd_run(): int
     }
     $insId = (int) $row['id'];
     if (empty($row['task_id'])) {
-        [$prompt, $knowledgeFiles] = shiori_build_prompt((string) $row['body']);
+        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body']);
         $r = shiori_enqueue_closed($prompt);
         if ($r['stage'] === 'not_sent') {
             if ((int) $row['attempts'] >= SHIORI_ENQUEUE_MAX_ATTEMPTS) {
@@ -553,7 +602,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
