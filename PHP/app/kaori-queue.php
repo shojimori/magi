@@ -168,7 +168,7 @@ function kaori_reflect(PDO $db, array $row): bool
     return true;
 }
 
-// デーモン（127.0.0.1:4510）へ kaori.updated の配信を依頼する。ベスト
+// デーモン（127.0.0.1:4510）へ inbox.updated の配信を依頼する。ベスト
 // エフォートであり、失敗しても呼び出し元の成否には影響させない
 // （失敗理由は stderr にステージ名のみ残す。秘密の値は出さない）。
 function kaori_notify_updated(int $chatId): void
@@ -206,7 +206,7 @@ function kaori_notify_updated(int $chatId): void
             fclose($s);
             return;
         }
-        $payload = json_encode(['type' => 'kaori.updated', 'chat_id' => $chatId]);
+        $payload = json_encode(['type' => 'inbox.updated', 'chat_id' => $chatId]);
         if ($payload === false) {
             fclose($s);
             return;
@@ -225,11 +225,11 @@ function kaori_notify_updated(int $chatId): void
             $masked .= $payload[$i] ^ $mask[$i % 4];
         }
         @fwrite($s, $head . $mask . $masked);
-        // 応答（kaori.updated.sent）は短時間だけ待つ。届かなくても反映自体は完了している。
+        // 応答（inbox.updated.sent）は短時間だけ待つ。届かなくても反映自体は完了している。
         $deadline = time() + 2;
         $data = substr($buf, strpos($buf, "\r\n\r\n") + 4);
         while (time() < $deadline) {
-            if (strpos($data, 'kaori.updated.sent') !== false) {
+            if (strpos($data, 'inbox.updated.sent') !== false) {
                 break;
             }
             $c = @fread($s, 65536);
