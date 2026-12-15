@@ -19,6 +19,12 @@
 // 新作（季節限定を優先）を Google ニュースのRSS検索から加える。栞の設定
 // （コンビニスイーツ、とりわけ季節限定物に目がない）と季節枠の相性のため、
 // 限定の語を含む品を食の材料の先頭に置く。
+// ネタ被りの回避（Mori の注文、2026-12-15）: 朝シードで採用した項目
+// （題名）を14日間記録し（shiori-seed-history.json）、その間は同じ項目を
+// 再採用しない。本・イベント・アニメ・食・時事・季節の各枠すべてに適用
+// する。プールが痩せる場合は、同じネタの再利用で埋めず、枠を空ける方を
+// 優先する。記録と除外は朝シード（fetch）の責務とし、テロップ用の news
+// は従来どおり（記録しない・除外しない）。
 // WebUIテロップの
 // 埋め草も、この取得役の news サブコマンドが書く見出しファイルを使う。
 // 絶対の除外指定（同日）: スポーツ関連は載せない。スポーツ分野のフィードは
@@ -54,11 +60,13 @@
 //   shiori-morning-seed.php season [YYYY-MM-DD]
 //                                   季節枠の選択だけを確認する（検証用）。
 //
-// 環境変数（テスト用）: SHIORI_SEED_FILE で保存先パスを差し替える。
+// 環境変数（テスト用）: SHIORI_SEED_FILE で保存先パスを、
+// SHIORI_SEED_HISTORY_FILE でネタ被り回避の記録の保存先を差し替える。
 declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/paths.php';
 
+const SEED_HISTORY_DAYS = 14;
 const SEED_HTTP_TIMEOUT = 20;
 const SEED_HTTP_MAX_BYTES = 3145728;
 const SEED_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36 MAGI-Shiori-Seed/1.0';
@@ -159,6 +167,143 @@ function news_path(): string
         return $env;
     }
     return MAGI_NEWS_HEADLINES_FILE;
+}
+
+// ネタ被り回避の記録（採用した項目の履歴）の保存先。シードファイルと
+// 同じディレクトリに置く。テスト用に環境変数で差し替え可。
+function seed_history_path(): string
+{
+    $env = getenv('SHIORI_SEED_HISTORY_FILE');
+    if (is_string($env) && $env !== '' && !is_link($env)) {
+        return $env;
+    }
+    return dirname(seed_path()) . '/shiori-seed-history.json';
+}
+
+// 項目の照合キー。季節枠は題名が日ごとに変わる（「もうすぐ○○」等）ため
+// 素の名前で照合し、それ以外は題名そのもので照合する。
+function seed_item_key(array $item): string
+{
+    if (($item['kind'] ?? '') === 'season' && isset($item['name']) && (string) $item['name'] !== '') {
+        return 'season:' . (string) $item['name'];
+    }
+    return 'title:' . (string) ($item['title'] ?? '');
+}
+
+// 履歴を読む。$today（Y-m-d）から見て SEED_HISTORY_DAYS 日以内（当日を
+// 含む）のエントリだけを返す。読めない・壊れている場合は空。
+function seed_history_load(string $today): array
+{
+    $path = seed_history_path();
+    if (is_link($path) || !is_file($path)) {
+        return [];
+    }
+    $raw = @file_get_contents($path);
+    $j = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($j) || !is_array($j['entries'] ?? null)) {
+        return [];
+    }
+    $tz = new DateTimeZone('Asia/Tokyo');
+    $ref = DateTime::createFromFormat('!Y-m-d', $today, $tz);
+    if ($ref === false) {
+        return [];
+    }
+    $out = [];
+    foreach ($j['entries'] as $e) {
+        if (!is_array($e) || !isset($e['date']) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $e['date'])) {
+            continue;
+        }
+        $d = DateTime::createFromFormat('!Y-m-d', (string) $e['date'], $tz);
+        if ($d === false) {
+            continue;
+        }
+        $age = intdiv($ref->getTimestamp() - $d->getTimestamp(), 86400);
+        if ($age < 0 || $age > SEED_HISTORY_DAYS) {
+            continue;
+        }
+        $out[] = $e;
+    }
+    return $out;
+}
+
+// 履歴から、除外すべき照合キーの集合と、季節枠の除外名の集合を作る。
+function seed_history_blocked(array $entries): array
+{
+    $keys = [];
+    $seasonNames = [];
+    foreach ($entries as $e) {
+        $k = (string) ($e['key'] ?? '');
+        if ($k === '') {
+            continue;
+        }
+        $keys[$k] = true;
+        if (str_starts_with($k, 'season:')) {
+            $seasonNames[] = substr($k, 7);
+        }
+    }
+    return ['keys' => $keys, 'season_names' => $seasonNames];
+}
+
+// 候補の並びから、履歴にある項目を落とす（順序は保つ）。
+function seed_filter_fresh(array $items, array $blockedKeys): array
+{
+    $out = [];
+    foreach ($items as $it) {
+        if (!is_array($it) || !isset($it['title'])) {
+            continue;
+        }
+        if (isset($blockedKeys[seed_item_key($it)])) {
+            continue;
+        }
+        $out[] = $it;
+    }
+    return $out;
+}
+
+// 採用した項目を履歴へ記録する（古いエントリは窓の外に出た時点で落とす）。
+// 失敗してもシード生成自体は失敗にしない（STDERR に残すだけ）。
+function seed_history_record(array $items, string $today): bool
+{
+    try {
+        $entries = seed_history_load($today);
+        $seen = [];
+        foreach ($entries as $e) {
+            $seen[(string) ($e['key'] ?? '') . '|' . (string) ($e['date'] ?? '')] = true;
+        }
+        foreach ($items as $it) {
+            $key = seed_item_key($it);
+            $sig = $key . '|' . $today;
+            if (isset($seen[$sig])) {
+                continue;
+            }
+            $seen[$sig] = true;
+            $entries[] = [
+                'date' => $today,
+                'kind' => (string) ($it['kind'] ?? ''),
+                'title' => (string) ($it['title'] ?? ''),
+                'key' => $key,
+            ];
+        }
+        usort($entries, static function (array $a, array $b): int {
+            return strcmp((string) ($a['date'] ?? ''), (string) ($b['date'] ?? ''));
+        });
+        $json = json_encode(['entries' => $entries], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+        if (!is_string($json)) {
+            return false;
+        }
+        $path = seed_history_path();
+        $tmp = $path . '.tmp.' . getmypid();
+        if (@file_put_contents($tmp, $json . "\n") === false || !@rename($tmp, $path)) {
+            @unlink($tmp);
+            fwrite(STDERR, "seed history stage=write failed\n");
+            return false;
+        }
+        @chmod($path, 0644);
+        return true;
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'seed history class=' . get_class($e) . "\n");
+        return false;
+    }
 }
 
 // 公開ページを1回だけ取得する。失敗・上限超過は null（種なしに倒す）。
@@ -373,7 +518,10 @@ function seed_md_circular_diff(int $a, int $b): int
 // 季節枠: その日（'YYYY-MM-DD'）に合う季節の話題を1件だけ選ぶ。行事を優先し
 // （本日にいちばん近いものを1件）、無ければ旬の盛りにいちばん近い食べ物を
 // 1件。どちらも時期の外なら null（枠は入らない）。
-function seed_seasonal_topic(string $ymd): ?array
+// $blockedNames にある行事・食材（素の名前）は、ネタ被りの回避のため
+// 候補から外す。戻り値には素の名前 'name' を含む（呼び出し側で記録に使い、
+// シードファイルへ書く前に落とす）。
+function seed_seasonal_topic(string $ymd, array $blockedNames = []): ?array
 {
     $md = substr($ymd, 5);
     $today = seed_md_day($md);
@@ -381,6 +529,9 @@ function seed_seasonal_topic(string $ymd): ?array
     $bestAbs = PHP_INT_MAX;
     $bestOff = 0;
     foreach (SEED_SEASON_EVENTS as $ev) {
+        if (in_array((string) $ev['name'], $blockedNames, true)) {
+            continue;
+        }
         if (!seed_md_in($md, $ev['from'], $ev['to'])) {
             continue;
         }
@@ -405,11 +556,15 @@ function seed_seasonal_topic(string $ymd): ?array
             'note' => $note,
             'source' => '季節',
             'detail' => (string) $best['detail'],
+            'name' => $name,
         ];
     }
     $best = null;
     $bestDist = PHP_INT_MAX;
     foreach (SEED_SEASON_FOODS as $fd) {
+        if (in_array((string) $fd['name'], $blockedNames, true)) {
+            continue;
+        }
         if (!seed_md_in($md, $fd['from'], $fd['to'])) {
             continue;
         }
@@ -430,6 +585,7 @@ function seed_seasonal_topic(string $ymd): ?array
             'note' => '旬',
             'source' => '季節',
             'detail' => (string) $best['detail'],
+            'name' => (string) $best['name'],
         ];
     }
     return null;
@@ -849,19 +1005,33 @@ function seed_fetch_slow_topics(): array
 
 function seed_cmd_fetch(): int
 {
-    $books = array_merge(seed_fetch_hanmoto(2), seed_fetch_kojitsu(1));
+    $today = seed_today();
+    // ネタ被りの回避: 過去14日（当日を含む）に採用した項目は再採用しない。
+    // 候補は多めに取り、履歴にあるものを落としてから枠の数だけ選ぶ。
+    // 落とした結果プールが痩せたら、同じネタで埋めず枠を空ける。
+    $blocked = seed_history_blocked(seed_history_load($today));
+    $bkeys = $blocked['keys'];
+    $books = array_merge(
+        array_slice(seed_filter_fresh(seed_fetch_hanmoto(6), $bkeys), 0, 2),
+        array_slice(seed_filter_fresh(seed_fetch_kojitsu(3), $bkeys), 0, 1)
+    );
     $slow = seed_fetch_slow_topics();
-    $events = array_slice($slow['events'], 0, 1);
-    $anime = array_slice($slow['anime'], 0, 1);
-    $food = array_slice($slow['food'], 0, 1);
+    $events = array_slice(seed_filter_fresh($slow['events'], $bkeys), 0, 1);
+    $anime = array_slice(seed_filter_fresh($slow['anime'], $bkeys), 0, 1);
+    $food = array_slice(seed_filter_fresh($slow['food'], $bkeys), 0, 1);
     // 季節枠がある日は、時事1件を譲る（全体7件・本が主を維持する）。
-    $season = seed_seasonal_topic(seed_today());
-    $news = $season === null ? seed_fetch_yahoo(1) : [];
+    $season = seed_seasonal_topic($today, $blocked['season_names']);
+    $news = $season === null ? array_slice(seed_filter_fresh(seed_fetch_yahoo(4), $bkeys), 0, 1) : [];
     $items = array_merge($books, $events, $anime, $food, $season === null ? [] : [$season], $news);
     if ($items === []) {
         // 取得できない日は種なし（古いファイルが残っていても日付照合で使われない）。
         echo json_encode(['ok' => true, 'seeded' => false, 'date' => seed_today()], JSON_UNESCAPED_UNICODE) . "\n";
         return 0;
+    }
+    // 採用した項目を履歴へ記録してから、記録用の 'name' を落として書く。
+    $recorded = seed_history_record($items, $today);
+    foreach ($items as $i => $it) {
+        unset($items[$i]['name']);
     }
     $data = [
         'date' => seed_today(),
@@ -881,7 +1051,7 @@ function seed_cmd_fetch(): int
         return 1;
     }
     @chmod($path, 0644);
-    echo json_encode(['ok' => true, 'seeded' => true, 'date' => $data['date'], 'books' => count($books), 'events' => count($events), 'anime' => count($anime), 'food' => count($food), 'season' => $season === null ? 0 : 1, 'news' => count($news)], JSON_UNESCAPED_UNICODE) . "\n";
+    echo json_encode(['ok' => true, 'seeded' => true, 'date' => $data['date'], 'books' => count($books), 'events' => count($events), 'anime' => count($anime), 'food' => count($food), 'season' => $season === null ? 0 : 1, 'news' => count($news), 'history_recorded' => $recorded], JSON_UNESCAPED_UNICODE) . "\n";
     return 0;
 }
 
@@ -894,6 +1064,10 @@ function seed_cmd_news(): int
     $news = seed_fetch_yahoo($season === null ? 6 : 5);
     $slow = seed_fetch_slow_topics();
     $items = array_merge($news, $season === null ? [] : [$season], array_slice($slow['events'], 0, 2), array_slice($slow['anime'], 0, 2), array_slice($slow['food'], 0, 2));
+    // 季節枠の 'name' は記録用の素の名前なので、見出しファイルには書かない。
+    foreach ($items as $i => $it) {
+        unset($items[$i]['name']);
+    }
     if ($items === []) {
         echo json_encode(['ok' => true, 'seeded' => false, 'date' => seed_today()], JSON_UNESCAPED_UNICODE) . "\n";
         return 0;
