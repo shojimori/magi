@@ -17,6 +17,10 @@ define('MAGI_WIKI_DIR', MAGI_ROOT . '/wiki');
 // ペルソナ定義専用の置き場。知識Wikiとは混ぜない（知識として検索・添付する
 // 対象にしない）。ペルソナは振る舞いの層であり、権限の根拠にはならない。
 define('MAGI_PERSONA_WIKI_DIR', MAGI_ROOT . '/persona-wiki');
+define('MAGI_MCP_WIKI_DIR', MAGI_ROOT . '/mcp-wiki');
+// Wiki排他制御（Redisロック）の資格情報と状態（値は /etc/magi 配下、状態は /var/magi）。
+define('MAGI_WLOCK_CRED_FILE', '/etc/magi/redis-lock/credentials.json');
+define('MAGI_WLOCK_STATE_DIR', '/var/magi/state/wiki-lock');
 
 // データ・設定（工程5: /var/magi・/etc/magi）
 define('MAGI_QUEUE_DB', '/var/magi/db/queue/queue.sqlite3');
