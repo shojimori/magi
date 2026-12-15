@@ -3917,6 +3917,13 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 
 /* waitFx: random chat waiting effects (Mori 2026-12-15) */
 .waitfx{width:auto;min-width:88px;height:58px;margin:2px 0 14px;padding:0 8px;border:1px solid #b5b5b5;border-radius:12px;background:linear-gradient(180deg,#e4e4e4,#d8d8d8);color:#a16207;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(2,6,23,.14)}
+.wfxpicker{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px;margin:2px 0 14px}
+.wfxpick{background:none;color:inherit;border:2px solid transparent;border-radius:12px;padding:6px 4px 5px;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;font:inherit;font-size:calc(12px * var(--magi-font-scale,1));line-height:1.3}
+.wfxpick:hover{background:#334155}
+body.mode-open .wfxpick:hover{background:#eef2f5}
+.wfxpick.sel{border-color:#2563eb}
+.wfxpick .waitfx{display:flex;margin:0;max-width:100%;overflow:hidden;pointer-events:none}
+.wfxpick-name{pointer-events:none} /* waitFxPicker */
 .wfx-stage{position:relative;min-width:80px;height:50px;display:flex;align-items:center;justify-content:center;overflow:hidden}
 .wfx-stage-txt{width:auto;padding:0 4px}
 .wfx-svg{display:block;flex:none}
@@ -4000,8 +4007,8 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 </div>
 <aside id="console"><div id="rightresize" class="panelresize" role="separator" aria-orientation="vertical" aria-label="右コンソールの幅" title="ドラッグで右コンソールの幅変更（ダブルクリックで初期幅）" tabindex="0" aria-valuemin="200" aria-valuemax="680"></div><div id="status"></div><div id="mentions"></div><div id="diagbar"><button type="button" id="diagbtn" onclick="openDiag()">診断</button><span id="diagmode" style="display:none">調査中 <span id="diagmodeleft"></span><button type="button" onclick="stopDiagInvestigation()">停止</button></span></div><div id="consolelog"></div></aside>
 </div></main>
-<div id="settingsbackdrop" style="display:none" onclick="closeSettings()"></div>
-<div id="settings" class="card" role="dialog" aria-modal="true" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeSettings()">×</button>
+<div id="settingsbackdrop" style="display:none"></div>
+<div id="settings" class="card" role="dialog" aria-modal="true" style="display:none">
 <div id="settings-scope"></div>
 <div id="settings-cats">
 <button type="button" class="setcat" onclick="showSettingsPane('display')"><span class="catlabel"><span class="caticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></span><span>表示設定</span><span class="setscope">共通</span></span><span>›</span></button>
@@ -4021,7 +4028,8 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <label class="rangelabel"><span class="rangelabeltext">明るさ</span> <input type="range" id="set_brightness" min="50" max="150" step="1" value="100" oninput="onBrightnessInput(this)"> <span id="set_brightness_val">100%</span></label>
 <label>フォント <select id="set_font_family" onchange="onFontFamilyChange(this)"><option value="sans">標準（ゴシック）</option><option value="yugothic">游ゴシック</option><option value="hiragino">ヒラギノ角ゴ</option><option value="meiryo">メイリオ</option><option value="mincho">明朝</option><option value="mono">等幅</option><option value="notosansjp">Noto Sans JP</option><option value="notoserifjp">Noto Serif JP</option><option value="notosansmono">Noto Sans Mono</option><option value="notosans">Noto Sans（欧文）</option><option value="notoserif">Noto Serif（欧文）</option><option value="notosansmonocjkjp">Noto Sans Mono CJK JP（日本語等幅）</option><option value="zenmarugothic">かわいい丸ゴ｜Zen Maru Gothic</option><option value="mplusrounded">かわいい丸ゴ｜M PLUS Rounded 1c</option><option value="kosugimaru">かわいい丸ゴ｜Kosugi Maru</option><option value="hachimarupop">かわいいポップ｜Hachi Maru Pop</option><option value="mochiypopone">かわいいポップ｜Mochiy Pop One</option><option value="kiwimaru">かわいい丸明朝｜Kiwi Maru</option><option value="yuseimagic">かわいい手書き｜Yusei Magic</option><option value="kaiseidecol">かわいいデコ明朝｜Kaisei Decol</option><option value="mplus1p">YouTubeテロップ｜M PLUS 1p</option><option value="bizudpgothic">YouTube・読みやすい｜BIZ UDPGothic</option><option value="delagothicone">極太テロップ｜Dela Gothic One</option><option value="darumadrop">極太ポップ｜Darumadrop One</option><option value="dotgothic16">ドット絵｜DotGothic16</option><option value="kleeone">手書き教科書｜Klee One</option><option value="yomogi">手書き｜Yomogi</option><option value="zenkurenaido">手書き｜Zen Kurenaido</option><option value="yujisyuku">毛筆｜Yuji Syuku（佑字 肅）</option><option value="yujiboku">毛筆｜Yuji Boku（佑字 朴）</option><option value="yujimai">毛筆｜Yuji Mai（佑字 舞）</option><option value="newtegomin">毛筆・手紙｜New Tegomin</option><option value="reggaeone">毛筆ポップ｜Reggae One</option><option value="rampartone">毛筆ポップ｜Rampart One</option><option value="shipporiminchob1">相撲・極太明朝｜Shippori Mincho B1</option><option value="zenoldmincho">相撲・重厚明朝｜Zen Old Mincho</option></select></label>
 <label class="rangelabel"><span class="rangelabeltext">文字サイズ</span> <input type="range" id="set_font_size" min="12" max="24" step="1" value="16" oninput="onFontSizeInput(this)"> <span id="set_font_size_val">16px</span></label>
-<label>待ち時間アニメーション <select id="set_waitfx_effect"><option value="random">ランダム</option><option value="wheat">麦の穂</option><option value="fumie">麦踏み</option><option value="moonorbit">月と星の周回</option><option value="dots">三点ドット</option><option value="ring">円環</option><option value="dualring">二重リング</option><option value="particles">粒子の集合</option><option value="ripple">波紋</option><option value="bubbles">泡</option><option value="hourglass">砂時計</option><option value="grid">グリッド</option><option value="equalizer">イコライザー</option><option value="morph">モーフィング</option><option value="dice">サイコロ</option><option value="robot">ロボット</option><option value="cat">猫</option><option value="coffee">コーヒーの湯気</option><option value="phrase">一言</option><option value="daynight">太陽と月</option><option value="season">季節</option><option value="paperplane">紙飛行機</option></select></label>
+<label>待ち時間アニメーション <select id="set_waitfx_effect" style="display:none"><option value="random">ランダム</option><option value="wheat">麦の穂</option><option value="fumie">麦踏み</option><option value="moonorbit">月と星の周回</option><option value="dots">三点ドット</option><option value="ring">円環</option><option value="dualring">二重リング</option><option value="particles">粒子の集合</option><option value="ripple">波紋</option><option value="bubbles">泡</option><option value="hourglass">砂時計</option><option value="grid">グリッド</option><option value="equalizer">イコライザー</option><option value="morph">モーフィング</option><option value="dice">サイコロ</option><option value="robot">ロボット</option><option value="cat">猫</option><option value="coffee">コーヒーの湯気</option><option value="phrase">一言</option><option value="daynight">太陽と月</option><option value="season">季節</option><option value="paperplane">紙飛行機</option></select></label>
+<div id="wfxpicker" class="wfxpicker" role="listbox" aria-label="待ち時間アニメーション"></div>
 <div id="set_font_preview" style="margin:12px 0;padding:12px;border:1px solid #475569;border-radius:8px">あいうえお漢字 ABC abc 123</div>
 </div>
 <div id="settings-chat" class="setpane" style="display:none">
@@ -4130,7 +4138,7 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <button type="button" class="setback" onclick="showSettingsPane(null)">‹ ペルソナ</button>
 <label>栞のモデル <select id="set_persona_model"><option value="local">ローカル（Qwen4）</option><option value="codex">Codex</option></select></label>
 </div><?php endif; ?>
-<div class="setfoot"><button type="button" onclick="revertSettings()">変更前に戻す</button> <button type="button" onclick="saveSettings()">変更を保存</button> <span id="setmsg"></span></div>
+<div class="setfoot"><button type="button" onclick="closeSettings()">変更しないで終了</button> <button type="button" onclick="saveSettings()">保存して終了</button> <span id="setmsg"></span></div>
 </div>
 <div id="assetbackdrop" style="display:none" onclick="closeAssets()"></div><div id="assets" class="card" role="dialog" aria-modal="true" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeAssets()">×</button><div id="assetdrop" role="button" tabindex="0" title="クリックでアップロード／ドラッグ＆ドロップ／Ctrl+Vで追加">＋ アセット追加（アップロード・ドロップ・Ctrl+V）</div><input type="file" id="assetinput" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none"><div id="asset_list"></div></div>
 <div id="memberbackdrop" style="display:none" onclick="closeMembers()"></div><div id="members" class="card" role="dialog" aria-modal="true" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeMembers()">×</button><div id="member_title" style="font-weight:bold;margin-bottom:6px"></div><div id="member_list"></div><div id="memberinvite"><input type="text" id="member_invite_name" maxlength="64" placeholder="招待するアカウント名" onkeydown="if(event.key==='Enter'&&!event.isComposing)inviteMember()"><button type="button" onclick="inviteMember()">招待</button></div><div id="member_actions"></div></div>
@@ -4749,7 +4757,7 @@ async function loadSettings(force){const pid=settingsPid();
  document.getElementById('set_movie_subtitle_font').value=(['notosansjp','notoserifjp','notosansmono','notosans','notoserif','notosansmonocjkjp','zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'].includes(st.movie_subtitle_font))?st.movie_subtitle_font:''; /* jsNotoSubtitleAllowlist: 'notoevil' must not blank select or trigger css load */ ensureNotoCss(document.getElementById('set_movie_subtitle_font').value);
  characters=Array.isArray(st.characters)?st.characters:[];characterId=typeof st.character_id==='string'?st.character_id:'';renderCharacters();bgmPresets=Array.isArray(st.bgm_presets)?st.bgm_presets:[];bgmId=typeof st.bgm_id==='string'?st.bgm_id:'';renderBgm();writeStory(st.story);writeVoice(st.voice);
  snapshotSettings();}catch(e){clog('settings apply apply-error'+errReason(e));/* keep the pre-edit snapshot so revert still works */}} /* jsSilentInitReason */
-async function saveSettings(){if(settingsSaving){clog('settings save busy blocked'+errReason({error:'設定保存中です',error_code:'busy'}));return;} /* jsAuthSettingsBusyReason */settingsSaving=true;const pid=settingsPid();try{const j=await api('settings',{method:'POST',body:JSON.stringify({
+async function saveSettings(){if(settingsSaving){clog('settings save busy blocked'+errReason({error:'設定保存中です',error_code:'busy'}));return;} /* jsAuthSettingsBusyReason */settingsSaving=true;const pid=settingsPid();const _sm=document.getElementById('setmsg');if(_sm)_sm.textContent='';try{const j=await api('settings',{method:'POST',body:JSON.stringify({
  project_id:pid,
  chat_viewpoints:strictDomNum('set_viewpoints'), /* jsSettingsNumStrict */
  chat_rounds:strictDomNum('set_rounds'), /* jsSettingsNumStrict */
@@ -4769,7 +4777,7 @@ async function saveSettings(){if(settingsSaving){clog('settings save busy blocke
  lsSet('magiInputSendMode',inputSendMode);persistFont();}catch(e){try{clog('settings persist storage-error'+errReason(e));}catch(_){}} /* jsSettingsPersistReason */
  if(typeof st.waitfx_effect==='string')wfxApplySetting(st.waitfx_effect); /* waitFxSetting */
  snapshotSettings();clog('settings saved');hideSettings();
- }catch(e){clog('settings save save-error'+errReason(e));}finally{settingsSaving=false;}}
+ }catch(e){clog('settings save save-error'+errReason(e));const _smf=document.getElementById('setmsg');if(_smf)_smf.textContent='保存できませんでした'+errReason(e);}finally{settingsSaving=false;}} /* settingsSaveFailVisible */
 function revertSettings(){if(!settingsSnapshot){clog('settings revert no-snapshot blocked'+errReason({error:'復元用スナップショットがありません',error_code:'validation'}));return;} /* jsRevertGuardReason */const sn=settingsSnapshot;
  document.getElementById('set_viewpoints').value=['1','2','3','5'].includes(sn.chat_viewpoints)?sn.chat_viewpoints:'1'; /* jsRevertSnapshotStrict: tampered snapshot must not blank selects */
  document.getElementById('set_rounds').value=['1','2','3'].includes(sn.chat_rounds)?sn.chat_rounds:'1'; /* jsRevertSnapshotStrict */
@@ -6432,7 +6440,20 @@ function wfxRotate(){if(wfxCurrent)wfxShow();}
 function waitFxSync(waiting){const el=document.getElementById('waitfx');if(!el)return;
  if(waiting){if(el.style.display==='none'||!wfxCurrent||(wfxFixed!=='random'&&wfxCurrent!==wfxFixed))wfxShow();if(wfxFixed==='random'){if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);}else if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}
  else{if(el.style.display!=='none'){el.style.display='none';el.innerHTML='';}if(wfxCurrent){wfxLast=wfxCurrent;wfxCurrent='';}if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}}
-function wfxApplySetting(v){wfxFixed=(typeof v==='string'&&(v==='random'||WFX_NAMES.indexOf(v)>=0))?v:'random';const el=document.getElementById('waitfx');if(!el||el.style.display==='none')return;if(wfxFixed!=='random'){if(wfxCurrent!==wfxFixed)wfxShow();if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}else if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);} /* waitFxSetting */
+function wfxApplySetting(v){wfxFixed=(typeof v==='string'&&(v==='random'||WFX_NAMES.indexOf(v)>=0))?v:'random';wfxPickerSync();const el=document.getElementById('waitfx');if(!el||el.style.display==='none')return;if(wfxFixed!=='random'){if(wfxCurrent!==wfxFixed)wfxShow();if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}else if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);} /* waitFxSetting */
+/* waitFxPicker: animated preview picker in display settings. The hidden
+   select keeps holding the value, so snapshot/load/save/revert are unchanged;
+   the picker mirrors it and writes back on click (preview applies at once). */
+let wfxPickTimer=null,wfxPickIdx=0;
+function wfxPickerSync(){const sel=document.getElementById('set_waitfx_effect');const box=document.getElementById('wfxpicker');if(!sel||!box)return;const v=(sel.value==='random'||WFX_NAMES.indexOf(sel.value)>=0)?sel.value:'random';box.querySelectorAll('.wfxpick').forEach(b=>{const on=b.dataset.wfx===v;b.classList.toggle('sel',on);b.setAttribute('aria-selected',on?'true':'false');});}
+function wfxPickerPick(v){const sel=document.getElementById('set_waitfx_effect');if(!sel)return;sel.value=(v==='random'||WFX_NAMES.indexOf(v)>=0)?v:'random';wfxApplySetting(sel.value);wfxPickerSync();}
+function wfxPickerBuild(){const box=document.getElementById('wfxpicker');if(!box||box.dataset.built)return;box.dataset.built='1';
+ const mk=v=>{const b=document.createElement('button');b.type='button';b.className='wfxpick';b.dataset.wfx=v;b.setAttribute('role','option');b.setAttribute('aria-selected','false');const pv=document.createElement('div');pv.className='waitfx';pv.setAttribute('aria-hidden','true');if(v==='random')pv.id='wfxpick-random-prev';pv.innerHTML=waitFxHtml(v==='random'?WFX_NAMES[0]:v);const nm=document.createElement('span');nm.className='wfxpick-name';nm.textContent=WFX_LABELS[v]||v;b.appendChild(pv);b.appendChild(nm);b.addEventListener('click',()=>wfxPickerPick(v));box.appendChild(b);};
+ mk('random');for(const n of WFX_NAMES)mk(n);
+ if(wfxPickTimer)clearInterval(wfxPickTimer);
+ wfxPickTimer=setInterval(()=>{const pv=document.getElementById('wfxpick-random-prev');if(!pv||!pv.offsetParent)return;wfxPickIdx=(wfxPickIdx+1)%WFX_NAMES.length;pv.innerHTML=waitFxHtml(WFX_NAMES[wfxPickIdx]);},2600);
+ wfxPickerSync();}
+wfxPickerBuild();
 /* waitFxModule:end */
 /* mdRender:start — chat markdown: esc() first, then convert a safe subset to HTML. Raw HTML never reaches the DOM unescaped; links are http/https/mailto only. Display-side only, stored text is unchanged. (Mori 2026-12-15) */
 function mdEmph(t){return t
