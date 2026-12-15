@@ -7,6 +7,7 @@ at the top of each Makefile, help/build/run/lifecycle targets).
 | Folder | Image | Kind | Live container(s) |
 |---|---|---|---|
 | codex-worker/ | codex-coproc:local | local build | codex-worker1 .. codex-worker9 |
+| mcp-server/ | magi-mcp:local | local build | magi-mcp-server |
 | voicevox/ | voicevox/voicevox_engine:cpu-latest | upstream image, run-only | voicevox-engine |
 
 ## codex-worker
@@ -24,6 +25,19 @@ docker start/stop (e.g. by the daemon operations); the Makefile
 run/restart targets are for (re)creating a container and refuse to
 touch an existing one (run) or recreate only the named instance
 (restart). They never recreate any other worker.
+
+## mcp-server
+
+MCP (Model Context Protocol) server scaffold in PHP. The server code
+is canonical in `MCP/` at the repository root; the Dockerfile here
+builds with the repository root as context and copies that code into
+the image (PHP built-in server, container port 8080). The container
+`magi-mcp-server` binds 127.0.0.1:4520 only and is reachable from
+outside solely through the nginx vhost `mcp.mysacca.ai`.
+
+Standalone scaffold: harmless template tools only (server_info /
+now / echo), no authentication yet, and NOT connected to the MUGI
+WebUI, the task queue, or any real data. See `MCP/README.md`.
 
 ## voicevox
 
