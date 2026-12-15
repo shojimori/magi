@@ -61,6 +61,7 @@
 declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/paths.php';
+require_once __DIR__ . '/GlyphNormalize.php';
 
 const SHIORI_LEASE_SECONDS = 900;
 const SHIORI_WAIT_SECONDS = 600;   // 1回の run でタスク完了を待つ上限（超過時は次回 run が継続）
@@ -306,6 +307,14 @@ function shiori_claim(PDO $db, string $actor): ?array
 // 1トランザクションで）。実行権が一致しなければ何もしない。
 function shiori_finish(PDO $db, array $row, string $finalState, ?string $result, ?string $errorText, string $actor, string $event): bool
 {
+    // 成功した返答は、書き戻しの直前に字形だけを正規化する（異体字・
+    // 旧字体・他言語字形→標準字形。意味は変えない。Mori決定 2026-12-15）。
+    // ローカル経路・Codex経路のどちらの返答にも同じく適用される。
+    // 置換が起きた場合は、下のトランザクション内で監査に残す。
+    $glyphDetail = null;
+    if ($finalState === 'succeeded' && $result !== null) {
+        $result = magi_glyph_normalize($result, $glyphDetail);
+    }
     $db->exec('BEGIN IMMEDIATE');
     try {
         $upd = $db->prepare("UPDATE shiori_instructions SET state=?,result=?,error_text=?,reflect_state='reflected',reflect_error=NULL,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?");
@@ -319,6 +328,9 @@ function shiori_finish(PDO $db, array $row, string $finalState, ?string $result,
         $row['error_text'] = $errorText;
         shiori_reflect_chat($db, $row);
         shiori_audit($db, (int) $row['id'], 'op-' . (int) $row['id'] . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, $event, ['task_id' => $row['task_id'] ?? null]);
+        if ($glyphDetail !== null) {
+            shiori_audit($db, (int) $row['id'], 'op-' . (int) $row['id'] . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'glyph_normalized', ['task_id' => $row['task_id'] ?? null, 'count' => $glyphDetail['count'], 'pairs' => $glyphDetail['pairs']]);
+        }
         $db->exec('COMMIT');
         return true;
     } catch (Throwable $e) {
