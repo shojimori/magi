@@ -25,12 +25,18 @@ class Daemon extends Common
     public const opt_priority = 'priority';
     public const opt_token_path = 'token_path';
     public const opt_mode = 'mode';
-    /* localWorker: the closed local worker (PC0025 Qwen4) joins through a
-       daemon-side HTTP adapter, not the Codex app-server WebSocket protocol */
+    /* localWorker: the closed local workers join through a daemon-side
+       HTTP adapter, not the Codex app-server WebSocket protocol. Two
+       slots of the same model in different quantizations (Mori,
+       2026-12-15): 'local' is PC0025 / UD-Q4_K_M (the production
+       baseline) and 'local2' is PC0024 / UD-Q6_K, so real operation
+       keeps comparing the quantizations. */
     public const local_worker_name = 'local';
+    public const local2_worker_name = 'local2';
     public const local_worker_kind = 'local';
     public const local_provider = 'ollama';
     public const local_model = 'qwen4:35b-a3b-ud-q4-k-m';
+    public const local2_model = 'qwen4:35b-a3b-ud-q6-k';
     public const local_resp_cap = 8388608;
     public const local_down_retry_sec = 15;
     public const spa_version_file = MAGI_WWW_DIR . '/VERSION';
@@ -153,26 +159,45 @@ class Daemon extends Common
                 'model_stamp' => '',
             ];
         }
-        /* localWorkerSlot: 'sock' holds only the in-flight HTTP response
-           socket (null while idle); 'ready' stays true because endpoint
-           reachability is probed with the real connection at claim time */
-        $this->workers[self::local_worker_name] = [
-            self::opt_name => self::local_worker_name,
-            self::opt_port => MAGI_LOCAL_WORKER_PORT,
-            self::opt_token_path => null,
-            'kind' => self::local_worker_kind,
-            'sock' => null,
-            'buf' => '',
-            'frag' => '',
-            'ready' => true,
-            'task_id' => null,
-            'thread_id' => null,
-            'result_parts' => [],
-            'next_retry' => 0,
-            'task_started_epoch' => null,
-            'rpc_id' => 0,
-            'pending' => [],
-            'local_read_error_seen' => false,
+        /* localWorkerSlots: each closed local worker slot carries its own
+           endpoint ('host'/'port') and model ('model'); 'sock' holds only
+           the in-flight HTTP response socket (null while idle); 'ready'
+           stays true because endpoint reachability is probed with the
+           real connection at claim time */
+        foreach (self::localWorkerSlots() as $slot) {
+            $this->workers[$slot['name']] = [
+                self::opt_name => $slot['name'],
+                self::opt_port => $slot['port'],
+                self::opt_token_path => null,
+                'kind' => self::local_worker_kind,
+                'host' => $slot['host'],
+                'model' => $slot['model'],
+                'sock' => null,
+                'buf' => '',
+                'frag' => '',
+                'ready' => true,
+                'task_id' => null,
+                'thread_id' => null,
+                'result_parts' => [],
+                'next_retry' => 0,
+                'task_started_epoch' => null,
+                'rpc_id' => 0,
+                'pending' => [],
+                'local_read_error_seen' => false,
+            ];
+        }
+    }
+
+    /* localWorkerSlots: the closed local worker fleet (name, endpoint,
+       model). Both slots are equal claim targets for mode='closed'
+       tasks; each slot probes its own endpoint at claim time, so a down
+       slot never consumes a task attempt and the fleet keeps running on
+       the surviving slot alone. */
+    public static function localWorkerSlots()
+    {
+        return [
+            ['name' => self::local_worker_name, 'host' => MAGI_LOCAL_WORKER_HOST, 'port' => MAGI_LOCAL_WORKER_PORT, 'model' => self::local_model],
+            ['name' => self::local2_worker_name, 'host' => MAGI_LOCAL_WORKER2_HOST, 'port' => MAGI_LOCAL_WORKER2_PORT, 'model' => self::local2_model],
         ];
     }
 
@@ -455,7 +480,7 @@ class Daemon extends Common
     {
         $w = &$this->workers[$name];
         if (($w['kind'] ?? '') === self::local_worker_kind) {
-            return self::local_model;
+            return $w['model'] ?? self::local_model;
         }
         $path = self::base_dir . '/' . $name . '/codex-home/config.toml';
         if (is_link($path)) {
@@ -487,10 +512,16 @@ class Daemon extends Common
     public function assignTasks()
     {
         /* localWorkerAssignFirst: closed tasks are claimed by the local
-           worker independently of the Codex credit safe stop — the local
-           worker consumes no credits and is the fallback while the cloud
-           side is stopped */
-        $this->assignLocalTask();
+           workers independently of the Codex credit safe stop — the local
+           workers consume no credits and are the fallback while the cloud
+           side is stopped. Every local slot is offered the queue head in
+           turn; a slot whose endpoint is down skips without consuming an
+           attempt, so one surviving slot keeps the closed route alive. */
+        foreach (array_keys($this->workers) as $name) {
+            if (($this->workers[$name]['kind'] ?? '') === self::local_worker_kind) {
+                $this->assignLocalTask($name);
+            }
+        }
         if ($this->safeStop) {
             return;
         }
@@ -559,9 +590,8 @@ class Daemon extends Common
        MAGI_LOCAL_WORKER_*) accepts a connection, so a down endpoint never
        consumes a task attempt; the request then runs asynchronously on the
        same select loop as the Codex WebSocket workers. */
-    public function assignLocalTask()
+    public function assignLocalTask($name)
     {
-        $name = self::local_worker_name;
         $w = &$this->workers[$name];
         if ($w['sock'] !== null || $w['task_id'] !== null || time() < $w['next_retry']) {
             return;
@@ -571,7 +601,7 @@ class Daemon extends Common
         if ($peek->fetch(PDO::FETCH_ASSOC) === false) {
             return;
         }
-        $sock = @stream_socket_client('tcp://' . MAGI_LOCAL_WORKER_HOST . ':' . MAGI_LOCAL_WORKER_PORT, $errno, $errstr, 3);
+        $sock = @stream_socket_client('tcp://' . $w['host'] . ':' . $w['port'], $errno, $errstr, 3);
         if ($sock === false) {
             $w['next_retry'] = time() + self::local_down_retry_sec;
             $this->logger->debug($name . ' endpoint unreachable errno=' . $errno . ' (' . __LINE__ . ')'); /* daemonLocalUnreachableLog: a down tunnel/endpoint would otherwise leave closed tasks queued forever with no trace */
@@ -592,7 +622,7 @@ class Daemon extends Common
             return;
         }
         $up = $this->db->prepare("UPDATE tasks SET status = 'running', worker = ?, started_at = ?, attempts = attempts + 1, next_retry_at = NULL, finished_at = NULL, provider = ?, model = ? WHERE id = ? AND status = 'queued'");
-        $up->execute([$name, $this->now(), self::local_provider, self::local_model, $id]);
+        $up->execute([$name, $this->now(), self::local_provider, $w['model'], $id]);
         $this->db->exec('COMMIT');
         if ($up->rowCount() === 0) {
             fclose($sock);
@@ -610,7 +640,7 @@ class Daemon extends Common
         }
         $this->notify(self::event_started, $task);
         $body = $this->JSON_ENCODE([
-            'model' => self::local_model,
+            'model' => $w['model'],
             'stream' => false,
             'keep_alive' => '30m',
             'messages' => [['role' => 'user', 'content' => $task === false ? '' : $task['prompt']]],
@@ -621,7 +651,7 @@ class Daemon extends Common
             return;
         }
         $req = 'POST /api/chat HTTP/1.1' . "\r\n"
-            . 'Host: ' . MAGI_LOCAL_WORKER_HOST . ':' . MAGI_LOCAL_WORKER_PORT . "\r\n"
+            . 'Host: ' . $w['host'] . ':' . $w['port'] . "\r\n"
             . 'Content-Type: application/json' . "\r\n"
             . 'Content-Length: ' . strlen($body) . "\r\n"
             . 'Connection: close' . "\r\n\r\n" . $body;
