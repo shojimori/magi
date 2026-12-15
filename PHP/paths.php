@@ -21,6 +21,13 @@ define('MAGI_MCP_WIKI_DIR', MAGI_ROOT . '/mcp-wiki');
 // Wiki排他制御（Redisロック）の資格情報と状態（値は /etc/magi 配下、状態は /var/magi）。
 define('MAGI_WLOCK_CRED_FILE', '/etc/magi/redis-lock/credentials.json');
 define('MAGI_WLOCK_STATE_DIR', '/var/magi/state/wiki-lock');
+// 栞用の派生Wiki（Mori決定、2026-12-15）: 知識Wiki（正本）から相手区分ごとに
+// 最適化した派生を実体として作り、正本の更新に追随して作り直す。凝縮は香里が
+// 書く。派生の規則と凝縮原稿（香里の著述）はソース側 config/shiori-wiki に置き、
+// 生成物（面ごとの実体と版の刻印 manifest）は状態側 /var/magi/state/shiori-wiki
+// に置く。生成は PHP/app/shiori-wiki-build.php（手動コマンド＋cron の auto）。
+define('MAGI_SHIORI_WIKI_SRC_DIR', MAGI_ROOT . '/config/shiori-wiki');
+define('MAGI_SHIORI_WIKI_DIR', '/var/magi/state/shiori-wiki');
 
 // データ・設定（工程5: /var/magi・/etc/magi）
 define('MAGI_QUEUE_DB', '/var/magi/db/queue/queue.sqlite3');
