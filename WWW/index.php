@@ -345,6 +345,11 @@ function projects_state(): array { $db=wdb(); $me=session_user();
     $r['members']=$membersBy[$r['id']]??[]; $r['my_role']=''; $r['my_status']='';
     foreach($r['members'] as $m) if($m['username']===$me){ $r['my_role']=$m['role']; $r['my_status']=$m['status']; }
     $r['preset']=project_is_preset_kind($r['kind']); /* kaoriPresetFlag: clients key preset protections off this flag, never the kind name */
+    // personaAccent: neutral color-name fields so the client can tint the
+    // Mori-only preset rows; the rows themselves are filtered out for
+    // non-operators below, and no persona kind name ships in JS/CSS.
+    if($r['kind']==='kaori') $r['accent']='ai';
+    if($r['kind']==='shiori'){ $r['accent']='enji'; $r['route']=chat_settings()['persona_model']; }
     // kaoriHidden: the Kaori channel's existence, history and counts are
     // Mori-only information; other accounts must not learn any of it.
     if($r['kind']==='kaori' && !is_operator()) continue;
@@ -3225,6 +3230,21 @@ body.mode-open .projrename:hover{background:#dde5ec}
 #projectlist .projmember:hover{opacity:1;background:#1e293b}
 body.mode-open #projectlist .projmember:hover{background:#dde5ec}
 #projectlist .invitebadge{color:#f59e0b;font-size:calc(11px * var(--magi-font-scale,1));font-weight:bold}
+/* personaAccent: persona hue x mode depth (project rows + chat hairline) */
+:root{--pa-ai:#2c4a9e;--pa-ai-open:#3565d8;--pa-enji:#7e1f31;--pa-enji-open:#c62b47}
+#projectlist .projrow.pa-ai{--pa:var(--pa-ai)}
+body.mode-open #projectlist .projrow.pa-ai{--pa:var(--pa-ai-open)}
+#projectlist .projrow.pa-enji{--pa:var(--pa-enji)}
+#projectlist .projrow.pa-enji.pa-route-open{--pa:var(--pa-enji-open)}
+#projectlist .projrow.pa-ai .proj,#projectlist .projrow.pa-enji .proj{box-shadow:inset 3px 0 0 var(--pa)}
+#projectlist .pdot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--pa);margin-right:7px}
+#projectlist .proj.sel .pdot{box-shadow:0 0 0 2px rgba(255,255,255,.45)}
+body.chatpa-ai{--pa-current:var(--pa-ai)}
+body.mode-open.chatpa-ai{--pa-current:var(--pa-ai-open)}
+body.chatpa-enji{--pa-current:var(--pa-enji)}
+body.chatpa-enji.chatpa-route-open{--pa-current:var(--pa-enji-open)}
+.maincol{position:relative}
+body.chatpa .maincol::before{content:"";position:absolute;top:-7px;left:2px;right:2px;height:2px;border-radius:2px;background:var(--pa-current);pointer-events:none}
 #memberbackdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:42}
 #members{position:fixed;left:12px;bottom:72px;z-index:43;width:min(480px,calc(100vw - 24px));max-height:80dvh;overflow:auto}
 .memberrow{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #334155}
@@ -5184,7 +5204,9 @@ function renderProjects(j){const rows=Array.isArray(j&&j.projects)?j.projects.fi
  const menu=document.querySelector('#sidebar .menu');const keepScroll=menu?menu.scrollTop:0;
  const projRow=r=>{const isTr=r.kind==='translate';const preset=isTr||r.preset===true;const pinned=r.pinned===1||r.pinned===true; /* jsPinnedStrict: 'false' string must not pin */ /* jsPresetFlag: preset protections key off the server-sent flag, so no other preset kind name ships to clients */
   const invited=r.my_status==='invited';
-  return '<div class="projrow"><button type="button" class="projfold" aria-label="履歴を開閉" onclick="toggleProjFold('+r.id+')">'+(projChatsOpen(r.id)?'▾':'▸')+'</button><button type="button" class="proj'+(r.id===currentProjectId?' sel':'')+'" title="'+(isTr?'翻訳専用チャンネル':esc(typeof r.name==='string'?r.name:'')) /* jsProjFieldTypeSafe */ +'" onclick="'+(invited?'openMembers('+r.id+')':'selectProject('+r.id+')')+'">'+(isTr?'🌐 ':'')+esc(typeof r.name==='string'?r.name:'')+ /* jsProjFieldTypeSafe */(invited?' <span class="invitebadge">招待中</span>':'')+(countBadge(r.running)?' <span class="runbadge">●'+countBadge(r.running)+'</span>':'')+'</button>'
+  const accCls=r.accent==='ai'?' pa-ai':(r.accent==='enji'?' pa-enji'+(r.route==='codex'?' pa-route-open':''):''); /* personaAccent */
+  const accDot=accCls?'<span class="pdot" aria-hidden="true"></span>':'';
+  return '<div class="projrow'+accCls+'"><button type="button" class="projfold" aria-label="履歴を開閉" onclick="toggleProjFold('+r.id+')">'+(projChatsOpen(r.id)?'▾':'▸')+'</button><button type="button" class="proj'+(r.id===currentProjectId?' sel':'')+'" title="'+(isTr?'翻訳専用チャンネル':esc(typeof r.name==='string'?r.name:'')) /* jsProjFieldTypeSafe */ +'" onclick="'+(invited?'openMembers('+r.id+')':'selectProject('+r.id+')')+'">'+(isTr?'🌐 ':'')+accDot+esc(typeof r.name==='string'?r.name:'')+ /* jsProjFieldTypeSafe */(invited?' <span class="invitebadge">招待中</span>':'')+(countBadge(r.running)?' <span class="runbadge">●'+countBadge(r.running)+'</span>':'')+'</button>'
   +(preset?'':'<button type="button" class="projmember" title="メンバー（招待・退去）" aria-label="メンバー" onclick="openMembers('+r.id+')">👥</button>'+(invited?'':'<button type="button" class="projpin'+(pinned?' on':'')+'" title="'+(pinned?'優先表示を外す':'優先表示（ピン留め）')+'" aria-label="ピン留め" aria-pressed="'+(pinned?'true':'false')+'" onclick="pinProject('+r.id+','+(pinned?0:1)+')">'+(pinned?'★':'☆')+'</button>'+'<button type="button" class="projcopy" title="プロジェクトをコピー" aria-label="プロジェクトをコピー" onclick="copyProject('+r.id+')">⧉</button>'+(r.my_role==='owner'?'<button type="button" class="projrename" title="プロジェクト名を変更" aria-label="プロジェクト名を変更" onclick="renameProject('+r.id+')">✎</button>':'')+(r.my_role==='owner'?'<button type="button" class="projdel" title="プロジェクトを削除" aria-label="プロジェクトを削除" onclick="deleteProject('+r.id+')">×</button>':'')))
   +'</div>'+(invited?'':projChatsHtml(r.chats,r.id));};
  const presets=rows.filter(r=>r.kind==='translate'||r.preset===true),pinned=rows.filter(r=>(r.pinned===1||r.pinned===true)&&!(r.kind==='translate'||r.preset===true)),others=rows.filter(r=>!(r.pinned===1||r.pinned===true)&&!(r.kind==='translate'||r.preset===true)) /* jsPinnedStrict jsPresetFlag */;
@@ -5198,7 +5220,12 @@ function renderProjects(j){const rows=Array.isArray(j&&j.projects)?j.projects.fi
   +(projTreeOpen.priority?pinned.map(projRow).join(''):'')
   +'<button type="button" class="treehead" onclick="toggleProjTree(\'other\')">'+(projTreeOpen.other?'▾':'▸')+' その他</button>'
   +(projTreeOpen.other?others.map(projRow).join(''):'');
- if(menu)menu.scrollTop=keepScroll;}
+ if(menu)menu.scrollTop=keepScroll;
+ const cur=rows.find(r=>r.id===currentProjectId);
+ document.body.classList.toggle('chatpa',!!(cur&&typeof cur.accent==='string'&&cur.accent!==''));
+ document.body.classList.toggle('chatpa-ai',!!(cur&&cur.accent==='ai'));
+ document.body.classList.toggle('chatpa-enji',!!(cur&&cur.accent==='enji'));
+ document.body.classList.toggle('chatpa-route-open',!!(cur&&cur.accent==='enji'&&cur.route==='codex')); /* personaAccent */}
 async function openProjectChat(pid,chatId){if(!Number.isInteger(pid)||pid<0||!Number.isInteger(chatId)||chatId<=0){clog('project chat open invalid blocked'+errReason({error:'プロジェクト／チャット指定が不正です',error_code:'validation'}));return;} /* jsOpenProjectChatSafe jsProjectOpenGuardReason: object ids must not select project or query DOM */
  if((currentProjectId??0)!==pid)await selectProject(pid);
  const t=document.getElementById('chatitem-'+chatId);
