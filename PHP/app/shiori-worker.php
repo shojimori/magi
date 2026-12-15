@@ -1265,7 +1265,13 @@ function shiori_build_prompt(string $body, string $history = '', string $seedTex
 {
 [$persona, $personaVersion] = shiori_load_persona();
 $personaEdition = 'canonical';
-if ($route === 'local') {
+if (getenv('SHIORI_NO_PERSONA') === '1') {
+    // ペルソナ無し動作の検証用（Mori確定、2026-12-16: ペルソナの中に
+    // 重要なものは置かない）。識別・秘匿・作法は原則の層とプログラム側
+    // だけで成立しなければならない。運用では使わない（テスト専用）。
+    $persona = '';
+    $personaEdition = 'none';
+} elseif ($route === 'local') {
     // 予算配分の優先順位（原則 ＞ 知識 ＞ ペルソナ）により、ローカル
     // 経路ではペルソナの凝縮版（承認・版照合を通った場合のみ）を使う。
     [$condensed, $condensedHash] = shiori_load_persona_condensed($personaVersion);
@@ -1623,6 +1629,12 @@ function shiori_delib_build_prompt(string $step, string $body, array $delib, str
     if ($persona !== '') {
         $prompt .= "【ペルソナ】\n" . $persona . "\n\n";
     }
+    // 大原則は審議でも常時渡す（ペルソナ無しでも識別・秘匿・報告の作法が
+    // 原則の層だけで成立するための要。Mori確定、2026-12-16）。
+    [$delibPrinciples] = shiori_load_principles();
+    if ($delibPrinciples !== '') {
+        $prompt .= "【大原則】\n" . $delibPrinciples . "\n\n";
+    }
     if ($orch !== '') {
         $prompt .= "【統括手順（共有知識 magi-orchestration.md）】\n" . $orch . "\n\n";
     }
@@ -1749,11 +1761,16 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
         shiori_delib_save($db, $row, $delib, $actor, 'deliberation_started', ['viewpoints' => $delib['viewpoints'], 'partner_class' => $partnerClass]);
     }
     [$persona, $personaVersion] = shiori_load_persona();
-    // 審議もローカル経路: 承認済みの凝縮版があればペルソナはそちらを使う
-    // （優先順位 原則 ＞ 知識 ＞ ペルソナ。材料の下限保持を先に守る）。
-    [$condensedPersona] = shiori_load_persona_condensed($personaVersion);
-    if ($condensedPersona !== '') {
-        $persona = $condensedPersona;
+    if (getenv('SHIORI_NO_PERSONA') === '1') {
+        // ペルソナ無し動作の検証用（テスト専用、build_prompt と同じ）。
+        $persona = '';
+    } else {
+        // 審議もローカル経路: 承認済みの凝縮版があればペルソナはそちらを使う
+        // （優先順位 原則 ＞ 知識 ＞ ペルソナ。材料の下限保持を先に守る）。
+        [$condensedPersona] = shiori_load_persona_condensed($personaVersion);
+        if ($condensedPersona !== '') {
+            $persona = $condensedPersona;
+        }
     }
     $orch = shiori_load_orchestration();
     $steps = shiori_delib_steps();
