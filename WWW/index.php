@@ -3163,6 +3163,7 @@ body.authed header{margin-left:var(--sidebar-w);width:calc(100% - var(--sidebar-
 main{flex:1;min-height:0;width:100%;max-width:none;margin:0;padding:clamp(10px,2vw,24px);display:flex;flex-direction:column}
 body.authed main{margin-left:var(--sidebar-w);width:calc(100% - var(--sidebar-w))}
 #login{width:min(480px,100%);margin:auto}
+#login input{ime-mode:disabled} /* loginImeModeDisabled: force direct (half-width) input on the login form only; no value conversion is performed */
 #app{flex:1;min-height:0;width:100%;display:flex;flex-direction:row;gap:16px}
 .maincol{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 #console{flex:none;width:clamp(260px,28vw,420px);min-height:0;display:flex;flex-direction:column;background:#0b1220;border:1px solid #334155;border-radius:8px;padding:12px;margin-bottom:16px;font-family:var(--magi-font-family,ui-monospace,Menlo,Consolas,monospace);font-size:calc(12px * var(--magi-font-scale,1))}
@@ -4033,8 +4034,8 @@ body.mode-open .wfxpick:hover{background:#eef2f5}
 <header><button id="leftpanelbtn" class="panelbtn" type="button" aria-label="左メニューを開閉" title="左メニュー" aria-controls="sidebar" aria-expanded="true" onclick="togglePanel('left')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button id="modebtn" type="button" aria-pressed="false" title="オープンモード／ローカルモード切替" onclick="toggleMode()">ローカル</button><span id="workers"></span><div id="telop" style="display:none" aria-hidden="true"><div id="telop_track"><span id="telop_text"></span></div></div><span id="claudequota"></span><span id="quota"></span><button id="rightpanelbtn" class="panelbtn" type="button" aria-label="右コンソールを開閉" title="右コンソール" aria-controls="console" aria-expanded="true" onclick="togglePanel('right')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button></header>
 <main>
 <div id="login" class="card" style="display:none"><p id="loginmsg"></p>
-<input type="text" id="user" placeholder="ユーザ名" autocomplete="username" onkeydown="loginKeydown(event)">
-<input type="password" id="pw" placeholder="パスワード" autocomplete="current-password" onkeydown="loginKeydown(event)">
+<input type="text" id="user" placeholder="ユーザ名" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" lang="en" onkeydown="loginKeydown(event)">
+<input type="password" id="pw" placeholder="パスワード" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" lang="en" onkeydown="loginKeydown(event)">
 <button onclick="login()">ログイン</button></div>
 <div id="app" style="display:none">
 <div class="maincol">
