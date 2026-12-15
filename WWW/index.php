@@ -3337,6 +3337,22 @@ body.mode-open #settings .facecard:hover{background:#eef2f5}
 .maincol,main,#app{min-width:0;max-width:100%}
 html,body{overflow-x:hidden}
 .chatitem .err{margin:0}
+.msg .md{max-width:100%;min-width:0}
+.msg .md>:first-child{margin-top:0}.msg .md>:last-child{margin-bottom:0}
+.msg .md p{margin:0 0 8px;white-space:normal}
+.msg .md h3,.msg .md h4,.msg .md h5,.msg .md h6{margin:10px 0 6px;line-height:1.35}
+.msg .md h3{font-size:1.18em}.msg .md h4{font-size:1.08em}.msg .md h5,.msg .md h6{font-size:1em}
+.msg .md ul,.msg .md ol{margin:0 0 8px;padding-left:1.5em}
+.msg .md li{margin:2px 0}
+.msg .md code{background:rgba(0,0,0,.08);border-radius:4px;padding:.08em .35em;font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace;font-size:.92em}
+.msg .md pre{background:rgba(0,0,0,.07)!important;border:1px solid rgba(0,0,0,.14)!important;border-radius:8px;padding:8px 10px;margin:0 0 8px;overflow-x:auto;white-space:pre}
+.msg .md pre code{background:transparent;padding:0}
+.msg .md blockquote{margin:0 0 8px;padding:2px 10px;border-left:3px solid rgba(0,0,0,.3)}
+.msg .md hr{border:0;border-top:1px solid rgba(0,0,0,.25);margin:10px 0}
+.msg .md table{border-collapse:collapse;margin:0 0 8px;max-width:100%;display:block;overflow-x:auto}
+.msg .md th,.msg .md td{border:1px solid rgba(0,0,0,.25);padding:4px 8px;text-align:left;vertical-align:top}
+.msg .md th{background:rgba(0,0,0,.06)}
+.msg .md a{color:#1d4ed8;text-decoration:underline}
 .chatimg{display:block;max-width:min(640px,100%);height:auto;border-radius:8px;margin:8px 0;cursor:pointer}
 #assetbackdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:40}#assets{position:fixed;left:12px;bottom:72px;z-index:41;max-width:min(640px,92vw);max-height:80dvh;overflow:auto}.assetrow{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #334155}.assetrow img{width:96px;height:64px;object-fit:cover;border-radius:6px}.assetrow input{flex:1;min-width:80px}#assetdrop{border:2px dashed #475569;border-radius:8px;padding:14px;text-align:center;margin:6px 0 10px;cursor:pointer}#assetdrop.over{border-color:#38bdf8;background:rgba(56,189,248,.12)}
 #imgmenu{position:fixed;background:#1e293b;border:1px solid #475569;border-radius:10px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.5);z-index:50;min-width:200px}
@@ -6393,6 +6409,61 @@ function waitFxSync(waiting){const el=document.getElementById('waitfx');if(!el)r
  if(waiting){if(el.style.display==='none'||!wfxCurrent)wfxShow();if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);}
  else{if(el.style.display!=='none'){el.style.display='none';el.innerHTML='';}if(wfxCurrent){wfxLast=wfxCurrent;wfxCurrent='';}if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}}
 /* waitFxModule:end */
+/* mdRender:start — chat markdown: esc() first, then convert a safe subset to HTML. Raw HTML never reaches the DOM unescaped; links are http/https/mailto only. Display-side only, stored text is unchanged. (Mori 2026-12-15) */
+function mdEmph(t){return t
+ .replace(/~~([^~\n]+)~~/g,'<del>$1</del>')
+ .replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')
+ .replace(/__([^_\n]+)__/g,'<strong>$1</strong>')
+ .replace(/\*([^*\n]+)\*/g,'<em>$1</em>');}
+function mdInline(t){
+ const stash=[];const keep=h=>'\u0001'+(stash.push(h)-1)+'\u0002';
+ t=t.replace(/`([^`\n]+)`/g,(m,c)=>keep('<code>'+c+'</code>'));
+ t=t.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g,(m,label,url)=>{
+  if(!/^(https?:\/\/|mailto:)/i.test(url)||/&quot;|&#39;|&lt;|&gt;/.test(url))return m;
+  return keep('<a href="'+url+'" target="_blank" rel="noopener noreferrer">'+mdEmph(label)+'</a>');});
+ t=t.replace(/https?:\/\/[^\s<>\u0001\u0002]+/g,m=>{
+  let u=m,suf='';const q=u.search(/&quot;|&#39;/);if(q>=0){suf=u.slice(q)+suf;u=u.slice(0,q);}
+  for(;;){if(u.endsWith('&quot;')){suf='&quot;'+suf;u=u.slice(0,-6);}
+   else if(u.endsWith('&#39;')){suf='&#39;'+suf;u=u.slice(0,-5);}
+   else if(u.length&&/[.,;:!?)\]}、。！？）」』]$/.test(u)){suf=u.slice(-1)+suf;u=u.slice(0,-1);}
+   else break;}
+  return u?keep('<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+u+'</a>')+suf:m;});
+ t=mdEmph(t);
+ let prev='';while(prev!==t){prev=t;t=t.replace(/\u0001(\d+)\u0002/g,(m,n)=>stash[+n]||'');}
+ return t;}
+function mdHtml(src){
+ if(typeof src!=='string'||!src)return '';
+ const lines=esc(src.replace(/\r\n?/g,'\n').replace(/[\u0000-\u0002]/g,'')).split('\n');
+ const out=[];let i=0;
+ const blank=s=>/^\s*$/.test(s);
+ const listMark=s=>s.match(/^\s*(?:([-+*])\s+|(・)\s*|(\d{1,9})[.)]\s+)/);
+ const hrRe=/^\s*([-*_])(\s*\1){2,}\s*$/;
+ const headRe=/^\s*(#{1,6})\s+(.*)$/;
+ const tableSep=s=>s.includes('|')&&s.includes('-')&&/^\s*\|?[\s:|-]+$/.test(s);
+ const splitRow=s=>{s=s.trim();if(s.charAt(0)==='|')s=s.slice(1);if(s.charAt(s.length-1)==='|')s=s.slice(0,-1);return s.split('|').map(c=>c.trim());};
+ while(i<lines.length){
+  const line=lines[i];
+  if(blank(line)){i++;continue;}
+  if(/^\s*```/.test(line)){const buf=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i])){buf.push(lines[i]);i++;}if(i<lines.length)i++;out.push('<pre><code>'+buf.join('\n')+'</code></pre>');continue;}
+  const hm=line.match(headRe);
+  if(hm){const lv=Math.min(6,hm[1].length+2);out.push('<h'+lv+'>'+mdInline(hm[2])+'</h'+lv+'>');i++;continue;}
+  if(hrRe.test(line)){out.push('<hr>');i++;continue;}
+  if(line.includes('|')&&i+1<lines.length&&tableSep(lines[i+1])){
+   const head=splitRow(line);const aligns=splitRow(lines[i+1]).map(c=>/^:-+:$/.test(c)?' style="text-align:center"':(/^-+:$/.test(c)?' style="text-align:right"':''));i+=2;const rows=[];
+   while(i<lines.length&&!blank(lines[i])&&lines[i].includes('|')){rows.push(splitRow(lines[i]));i++;}
+   let h='<table><thead><tr>'+head.map((c,k)=>'<th'+(aligns[k]||'')+'>'+mdInline(c)+'</th>').join('')+'</tr></thead>';
+   if(rows.length)h+='<tbody>'+rows.map(r=>'<tr>'+head.map((_,k)=>'<td'+(aligns[k]||'')+'>'+mdInline(r[k]||'')+'</td>').join('')+'</tr>').join('')+'</tbody>';
+   out.push(h+'</table>');continue;}
+  if(/^\s*&gt;/.test(line)){const buf=[];while(i<lines.length&&/^\s*&gt;/.test(lines[i])){buf.push(lines[i].replace(/^\s*&gt;\s?/,''));i++;}out.push('<blockquote>'+buf.map(s=>mdInline(s)).join('<br>')+'</blockquote>');continue;}
+  if(listMark(line)){
+   const items=[];let ordered=null;
+   while(i<lines.length){const m=listMark(lines[i]);if(!m)break;const ord=!!m[3];if(ordered===null)ordered=ord;if(ord!==ordered)break;items.push(mdInline(lines[i].replace(/^\s*(?:[-+*]\s+|・\s*|\d{1,9}[.)]\s+)/,'')));i++;}
+   const tag=ordered?'ol':'ul';out.push('<'+tag+'>'+items.map(x=>'<li>'+x+'</li>').join('')+'</'+tag+'>');continue;}
+  const buf=[line];i++;
+  while(i<lines.length&&!blank(lines[i])&&!/^\s*```/.test(lines[i])&&!headRe.test(lines[i])&&!hrRe.test(lines[i])&&!/^\s*&gt;/.test(lines[i])&&!listMark(lines[i])&&!(lines[i].includes('|')&&i+1<lines.length&&tableSep(lines[i+1])))buf.push(lines[i++]);
+  out.push('<p>'+buf.map(s=>mdInline(s)).join('<br>')+'</p>');}
+ return '<div class="md">'+out.join('')+'</div>';}
+/* mdRender:end */
 async function loadChat(){const seq=++chatLoadSeq;let j;
  try{j=await api('chat'+(currentProjectId===undefined?'':'&pid='+(currentProjectId??0)));}catch(e){clog('chat load load-error'+errReason(e));return;} /* jsLoadFailReason */
  if(seq!==chatLoadSeq)return;
@@ -6412,9 +6483,9 @@ async function loadChat(){const seq=++chatLoadSeq;let j;
   imgs=imgs.filter(im=>im&&typeof im==='object'&&typeof im.id==='string'&&im.id);
   const imgHtml=imgs.map(im=>'<img class="chatimg" src="?api=image&id='+encodeURIComponent(im.id)+'" data-name="'+esc(typeof im.name==='string'&&im.name?im.name:im.id)+'" /* jsChatFieldTypeSafe */ data-id="'+esc(im.id)+'" data-chat="'+c.id+'" alt="" onclick="openImgMenu(event,this)" oncontextmenu="openImgMenu(event,this);return false">').join('');
   const aiHtml=imgHtml
-   +(imgs.length?'':(typeof c.result==='string'&&c.result?'<pre>'+esc(c.result)+'</pre>':'')) /* jsChatFieldTypeSafe: object result must not render [object Object] */
+   +(imgs.length?'':(typeof c.result==='string'&&c.result?mdHtml(c.result):'')) /* jsChatFieldTypeSafe: object result must not render [object Object] */
    +(((typeof c.error_text==='string'&&c.error_text)||c.status==='error')?'<p class="err">'+esc(typeof c.error_text==='string'&&c.error_text?c.error_text:'エラーが発生しました'+errReason({error:'理由不明（error_textなし）',error_code:'unknown'})) /* jsChatErrorFallbackReason */+'</p>':'');
-  return '<div class="chatitem" id="chatitem-'+c.id+'"><div class="msg msg-human"><p>'+esc(typeof c.message==='string'?c.message:'')+'</p></div>'
+  return '<div class="chatitem" id="chatitem-'+c.id+'"><div class="msg msg-human">'+mdHtml(typeof c.message==='string'?c.message:'')+'</div>'
    +(aiHtml?'<div class="msg msg-ai">'+aiHtml+'</div>':'')+'</div>';}).join('');
  const h=document.querySelector('.chathistory');if(h){if(nearBottom)h.scrollTop=h.scrollHeight;h.dataset.loaded='1';}waitFxSync(chatRows.some(c=>['pending','discussing','integrating'].includes(c.status)));loadProjects();}
 (async()=>{try{const j=await api('me');csrf=typeof j.csrf==='string'?j.csrf:''; /* jsCsrfUserTypeSafe */showApp(typeof j.username==='string'?j.username:''); /* jsCsrfUserTypeSafe */}
