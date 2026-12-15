@@ -1,0 +1,12 @@
+[Unit]
+Description=MAGI Shiori preset worker (local LLM round trip)
+After=network.target codex-coproc.service
+
+[Service]
+Type=oneshot
+User=www-data
+ExecStart=/usr/bin/php /usr/local/Auto/magi/PHP/app/shiori-worker.php run
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
