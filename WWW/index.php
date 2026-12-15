@@ -5087,6 +5087,13 @@ function connectWS(){
  ws.onmessage=ev=>{let j;try{if(!ev||typeof ev.data!=='string'){clog('ws frame type-non-string dropped'+errReason({error:'WebSocketフレームが文字列ではありません',error_code:'validation'}));reportDiagnostic({code:'WS_FRAME_INVALID',site:'WS_MESSAGE',stage:'FRAME_CHECK',reason:'NON_STRING_FRAME',siteId:'WS_PARSE_01'});return;} /* jsWsFrameReason */ /* jsWsDataGuard: binary/object frame must not coerce */j=JSON.parse(ev.data);}catch(e){clog('ws message parse parse-error'+errReason(e)+dataHead(ev&&ev.data));reportDiagnostic({code:'JSON_PARSE_FAILED',site:'WS_MESSAGE',stage:'PARSE_EVENT',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'WS_PARSE_01',size:(ev&&typeof ev.data==='string')?ev.data.length:0,offset:diagOffsetFromError(e)});return;} /* jsWsParseReason: dropped frame must leave a reason */if(!j||typeof j!=='object'){clog('ws frame type-non-object dropped'+errReason({error:'WebSocketフレームがオブジェクトではありません',error_code:'validation'}));reportDiagnostic({code:'WS_FRAME_INVALID',site:'WS_MESSAGE',stage:'FRAME_CHECK',reason:'NON_OBJECT_FRAME',siteId:'WS_PARSE_01'});return;} /* jsWsFrameReason */
   if(j.event==='webui.reload'){clog('webui.reload '+(typeof j.spa_version==='string'?j.spa_version:'')); /* jsWsLogTypeSafe: object fields must not log [object Object] */requestReload();return;}
   if(typeof j.event==='string'&&j.event.indexOf('client_diag.')===0){diagOnEvent(j);return;} /* clientDiagDispatch: diag responses are consumed by the diag module only; never rendered as console lines */
+  if(j.event==='inbox.health'){ /* jsInboxHealth: executor health transitions are shown in the console with their reason (failures must never be silent); wording stays generic, no persona names */
+   const hs=(typeof j.state==='string'&&/^(ready|unknown|unavailable|recovering)$/.test(j.state))?j.state:'';
+   const hp=(typeof j.prev==='string'&&/^(ready|unknown|unavailable|recovering)$/.test(j.prev))?j.prev:'';
+   const hr=(typeof j.reason==='string'&&/^[a-z0-9_]{1,64}$/.test(j.reason))?j.reason:'';
+   const phrases={freshness_expired:'no fresh response',diagnosis_timeout:'no valid response within the diagnosis window',response_resumed:'responses resumed',recovered:'recovered',recovery_interrupted:'recovery interrupted',channel_stopped:'channel stopped',initial:'initial state'};
+   if(hs)clog('inbox.health '+(hp?hp+'->':'')+hs+(hr?' '+(phrases[hr]||hr):''));
+   return;}
   if(j.event==='inbox.updated'){loadChat();loadProjects();return;} /* jsInboxUpdated: an instruction-channel result was reflected; refresh the chat and the project list */
   if(checkSpaVersion(j.spa_version))return;
   if(j.event==='worker.state'){renderWorkers(j.workers||[]);
