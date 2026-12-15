@@ -117,12 +117,49 @@ function swb_master_head(): ?string
     return preg_match('/^[0-9a-f]{40}$/', $h) === 1 ? $h : null;
 }
 
+// 生成物を www-data（栞ワーカーの実行ユーザー）が読めるようにする。
+// /var/magi/state のデフォルトACLは www-data に書込寄りの権限を与えるが
+// ディレクトリの実行（通過）権を含まないため、名前付きACLを明示する。
+function swb_fix_acl(string $dir): void
+{
+    @exec('setfacl -m ' . escapeshellarg('u:www-data:--x') . ' ' . escapeshellarg(MAGI_SHIORI_WIKI_DIR) . ' 2>/dev/null');
+    @exec('setfacl -m ' . escapeshellarg('u:www-data:r-x') . ' ' . escapeshellarg($dir) . ' 2>/dev/null');
+    foreach (glob($dir . '/*') ?: [] as $f) {
+        if (is_file($f)) {
+            @exec('setfacl -m ' . escapeshellarg('u:www-data:r--') . ' ' . escapeshellarg($f) . ' 2>/dev/null');
+        }
+    }
+}
+
+// ペルソナ凝縮版の有効性（承認ハッシュと正本の版の両方が一致するか）。
+function swb_persona_condensed_state(array $rules): string
+{
+    $entry = $rules['persona_condensed'] ?? null;
+    if (!is_array($entry)) {
+        return 'absent';
+    }
+    $file = MAGI_SHIORI_WIKI_SRC_DIR . '/' . basename((string) ($entry['file'] ?? ''));
+    if (!is_file($file)) {
+        return 'manuscript_missing';
+    }
+    if (!hash_equals((string) ($entry['approved_hash'] ?? ''), hash_file('sha256', $file))) {
+        return 'approval_expired';
+    }
+    $src = MAGI_ROOT . '/' . (string) ($entry['source_file'] ?? '');
+    if (!is_file($src) || !hash_equals((string) ($entry['source_hash'] ?? ''), hash_file('sha256', $src))) {
+        return 'source_changed';
+    }
+    return 'valid';
+}
+
 // 変更検知の指紋: 規則・大原則・全原稿のハッシュと、正本の版。
 function swb_fingerprint(array $rules, ?string $head): string
 {
     $parts = ['rules=' . hash_file('sha256', MAGI_SHIORI_WIKI_SRC_DIR . '/rules.json')];
     $prin = MAGI_SHIORI_WIKI_SRC_DIR . '/' . (string) ($rules['principles']['file'] ?? 'principles.md');
     $parts[] = 'principles=' . (is_file($prin) ? hash_file('sha256', $prin) : 'missing');
+    $pc = MAGI_SHIORI_WIKI_SRC_DIR . '/' . basename((string) ($rules['persona_condensed']['file'] ?? 'persona-condensed.md'));
+    $parts[] = 'persona_condensed=' . (is_file($pc) ? hash_file('sha256', $pc) : 'missing');
     foreach (['internal' => 'pages', 'external' => 'allow'] as $face => $key) {
         foreach (($rules['faces'][$face][$key] ?? []) as $p) {
             $f = MAGI_SHIORI_WIKI_SRC_DIR . '/' . $face . '/' . (string) ($p['file'] ?? '');
@@ -294,6 +331,7 @@ function swb_build(string $trigger): int
             return swb_fail($trigger, $face . ' 面の生成で例外: ' . $e->getMessage());
         }
         swb_swap($tmpDir, $face);
+        swb_fix_acl(MAGI_SHIORI_WIKI_DIR . '/' . $face);
         $summary[$face] = [
             'pages' => $n,
             'total_tokens' => $manifest['total_tokens'],
@@ -309,6 +347,7 @@ function swb_build(string $trigger): int
         ];
     }
     @unlink(MAGI_SHIORI_WIKI_DIR . '/last-error.json');
+    $summary['persona_condensed'] = swb_persona_condensed_state($rules);
     swb_log(['trigger' => $trigger, 'ok' => true, 'source_commit' => $head, 'faces' => $summary]);
     echo json_encode(['ok' => true, 'trigger' => $trigger, 'source_commit' => $head, 'faces' => $summary], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) . "\n";
     return 0;
