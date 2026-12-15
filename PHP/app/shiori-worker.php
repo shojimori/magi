@@ -2,7 +2,7 @@
 <?php
 // shiori-worker.php — ムギ（MUGI WebUI）「栞」プリセットの実行者。
 //
-// 「栞」プロジェクトへの投稿は Codex ワーカーにも香里（Muse）にも送らず、
+// 「栞」プロジェクトへの投稿は、原則として Codex ワーカーにも香里（Muse）にも送らず、
 // daemon の 'local'スロット（PC0025 の Qwen4 閉域ワーカー）へ mode='closed'
 // タスクとして渡し、応答をそのままチャットへ書き戻す。それ以外の能力は
 // このプログラムに存在しない：ファイル操作・外部送信・push・デプロイ等の
@@ -32,6 +32,17 @@
 // サブタスクはすべて shiori_audit に残す。能力は閉域内での推論と
 // 文章生成のみで、通常の往復と同じく外部への経路は持たない。
 //
+// モデルの切替（実験的導入、2026-12-15、Mori指示）: WebUI設定「ペルソナ」
+// カテゴリの「栞のモデル」（settings.json の persona_model、既定 'local'）で、
+// 会話の単発応答に限って処理基盤を切り替える。'codex' の場合は同じ
+// プロンプト（ペルソナ＋共有知識＋指示）を mode='open' タスクとして Codex
+// ワーカーへ渡し、深い推論を栞のペルソナで受け取る。切り替えが効くのは
+// open で扱える会話だけであり、mode='closed' の内容は常時ローカル。
+// クレジット安全停止中は Codex 経路を使わずローカルで応答し、監査に
+// route_fallback を残す（無言の切替にしない）。審議モードと日記は本設定の
+// 対象外で、常時ローカル（closed）のまま（審議はピンチヒッター機能、
+// 日記は shiori-diary.php が設定を参照せず closed 固定）。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -39,7 +50,8 @@
 //   shiori-worker.php resume   停止解除（同上）
 //
 // 環境変数（テスト用）: SHIORI_WEBUI_DB / SHIORI_QUEUE_DB でDBパスを差し替え、
-// SHIORI_ACTOR で監査の actor を上書きする。
+// SHIORI_SETTINGS_FILE / SHIORI_RATE_LIMIT_STATE で設定・残量状態のパスを
+// 差し替え、SHIORI_ACTOR で監査の actor を上書きする。
 declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/paths.php';
@@ -71,6 +83,71 @@ function shiori_queue_db_path(): string
         return $env;
     }
     return MAGI_QUEUE_DB;
+}
+
+function shiori_settings_path(): string
+{
+    $env = getenv('SHIORI_SETTINGS_FILE');
+    if (is_string($env) && $env !== '' && !is_link($env)) {
+        return $env;
+    }
+    return MAGI_STATE_DIR . '/settings.json';
+}
+
+function shiori_rate_limit_state_path(): string
+{
+    $env = getenv('SHIORI_RATE_LIMIT_STATE');
+    if (is_string($env) && $env !== '' && !is_link($env)) {
+        return $env;
+    }
+    return MAGI_RATE_LIMIT_STATE;
+}
+
+// WebUI設定の「栞のモデル」（persona_model）を読む。'local'（既定）か
+// 'codex' のみ有効。ファイルが読めない・値が不正な場合は、開かれた側へ
+// 倒さず既定の 'local'（閉域）に倒す。
+function shiori_model_setting(): string
+{
+    try {
+        $path = shiori_settings_path();
+        if (is_link($path) || !is_file($path)) {
+            return 'local';
+        }
+        $raw = @file_get_contents($path, false, null, 0, 8388609);
+        if (!is_string($raw) || strlen($raw) > 8388608) {
+            return 'local';
+        }
+        $j = json_decode($raw, true);
+        if (!is_array($j)) {
+            return 'local';
+        }
+        return in_array($j['persona_model'] ?? '', ['local', 'codex'], true) ? $j['persona_model'] : 'local';
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori model setting stage=read class=' . get_class($e) . "\n");
+        return 'local';
+    }
+}
+
+// クレジット安全停止中かどうかをデーモンの残量状態ファイルで判定する。
+// 読めない場合は「停止していない」とみなす（この判定は投入前の振り分け
+// 専用で、安全停止そのものはデーモン側が担保する）。
+function shiori_codex_safe_stopped(): bool
+{
+    try {
+        $path = shiori_rate_limit_state_path();
+        if (is_link($path) || !is_file($path)) {
+            return false;
+        }
+        $raw = @file_get_contents($path, false, null, 0, 65537);
+        if (!is_string($raw) || strlen($raw) > 65536) {
+            return false;
+        }
+        $j = json_decode($raw, true);
+        return is_array($j) && ($j['safe_stop'] ?? false) === true;
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori rate limit state stage=read class=' . get_class($e) . "\n");
+        return false;
+    }
 }
 
 function shiori_db(): PDO
@@ -513,16 +590,22 @@ function shiori_build_prompt(string $body): array
     return [$prompt, $used, $personaVersion];
 }
 
-// closed タスクを daemon 経由で投入する。
+// タスクを daemon 経由で投入する。$mode は 'closed'（ローカルLLM）か
+// 'open'（Codex ワーカー）のみ。'open' を使うのは会話の単発応答の経路
+// 切替だけであり、審議モードのサブタスクは常に 'closed'
+// （shiori_enqueue_closed）で投入する。
 // 戻り値: ['stage'=>'enqueued','id'=>N] / ['stage'=>'not_sent'] / ['stage'=>'sent_unconfirmed']
-function shiori_enqueue_closed(string $prompt): array
+function shiori_enqueue(string $prompt, string $mode): array
 {
+    if ($mode !== 'closed' && $mode !== 'open') {
+        return ['stage' => 'not_sent'];
+    }
     $conn = shiori_ws_connect();
     if ($conn === null) {
         return ['stage' => 'not_sent'];
     }
     [$s, $pending] = $conn;
-    if (!shiori_ws_send($s, ['type' => 'enqueue', 'prompt' => $prompt, 'priority' => 5, 'mode' => 'closed'])) {
+    if (!shiori_ws_send($s, ['type' => 'enqueue', 'prompt' => $prompt, 'priority' => 5, 'mode' => $mode])) {
         fclose($s);
         return ['stage' => 'sent_unconfirmed'];
     }
@@ -538,24 +621,39 @@ function shiori_enqueue_closed(string $prompt): array
     return ['stage' => 'enqueued', 'id' => $id];
 }
 
-function shiori_task_row(int $taskId): ?array
+// closed タスク専用の投入（審議モードと、切替の対象でない経路用）。
+function shiori_enqueue_closed(string $prompt): array
+{
+    return shiori_enqueue($prompt, 'closed');
+}
+
+function shiori_task_row(int $taskId, ?string $mode = 'closed'): ?array
 {
     $q = new PDO('sqlite:' . shiori_queue_db_path());
     $q->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $q->exec('PRAGMA busy_timeout=5000');
-    $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind FROM tasks WHERE id=? AND mode='closed'");
-    $st->execute([$taskId]);
+    // $mode が null の場合はモードで絞らない（会話の経路切替で投入した
+    // タスクは、投入時のモードがどちらでも同じ規則で完了を待つため）。
+    if ($mode === null) {
+        $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind,substr(mode,1,16) AS mode FROM tasks WHERE id=?");
+        $st->execute([$taskId]);
+    } else {
+        $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind,substr(mode,1,16) AS mode FROM tasks WHERE id=? AND mode=?");
+        $st->execute([$taskId, $mode]);
+    }
     $row = $st->fetch(PDO::FETCH_ASSOC);
     $st->closeCursor();
     return $row ?: null;
 }
 
-// closed タスクの完了を待つ（リースを延長しながら）。単発の往復と審議
-// モードのサブタスクで同じ規則を使う。
+// タスクの完了を待つ（リースを延長しながら）。単発の往復と審議
+// モードのサブタスクで同じ規則を使う。$mode はタスク行の絞り込み
+// （審議・従来経路は 'closed' 固定、会話の経路切替は null で実績に従う）。
 // 戻り値: ['outcome'=>'done','result'=>string] / ['outcome'=>'empty']
 //         / ['outcome'=>'failed','finish_kind'=>string]
 //         / ['outcome'=>'missing'] / ['outcome'=>'waiting']
-function shiori_poll_task(PDO $db, array $row, int $taskId): array
+// （done/empty/failed には 'task_mode' としてタスクの実モードも返す）
+function shiori_poll_task(PDO $db, array $row, int $taskId, ?string $mode = 'closed'): array
 {
     $insId = (int) $row['id'];
     $deadline = time() + SHIORI_WAIT_SECONDS;
@@ -563,7 +661,7 @@ function shiori_poll_task(PDO $db, array $row, int $taskId): array
     while (true) {
         $t = null;
         try {
-            $t = shiori_task_row($taskId);
+            $t = shiori_task_row($taskId, $mode);
         } catch (Throwable $e) {
             fwrite(STDERR, 'shiori task poll stage=read class=' . get_class($e) . "\n");
         }
@@ -574,12 +672,12 @@ function shiori_poll_task(PDO $db, array $row, int $taskId): array
         if ($status === 'done') {
             $result = trim((string) ($t['result'] ?? ''));
             if ($result === '') {
-                return ['outcome' => 'empty'];
+                return ['outcome' => 'empty', 'task_mode' => (string) ($t['mode'] ?? '')];
             }
-            return ['outcome' => 'done', 'result' => $result];
+            return ['outcome' => 'done', 'result' => $result, 'task_mode' => (string) ($t['mode'] ?? '')];
         }
         if ($status !== 'queued' && $status !== 'running') {
-            return ['outcome' => 'failed', 'finish_kind' => (string) ($t['finish_kind'] ?? '')];
+            return ['outcome' => 'failed', 'finish_kind' => (string) ($t['finish_kind'] ?? ''), 'task_mode' => (string) ($t['mode'] ?? '')];
         }
         if (time() >= $deadline) {
             $db->prepare("UPDATE shiori_instructions SET lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
@@ -938,7 +1036,24 @@ function shiori_cmd_run(): int
     }
     if (empty($row['task_id'])) {
         [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body']);
-        $r = shiori_enqueue_closed($prompt);
+        // 経路の決定（実験的導入）: 設定「栞のモデル」が 'codex' の場合のみ、
+        // 会話の単発応答を open タスクとして Codex ワーカーへ回す。既定は
+        // ローカル（closed）。クレジット安全停止中は Codex 経路を使わず
+        // ローカルで応答し、その旨を監査（route_fallback）に残す（無言の
+        // 切替にしない）。審議モードはこの分岐の対象外で常時ローカル。
+        $route = shiori_model_setting();
+        if ($route === 'codex' && shiori_codex_safe_stopped()) {
+            $route = 'local';
+            $db->exec('BEGIN IMMEDIATE');
+            try {
+                shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'route_fallback', ['requested' => 'codex', 'used' => 'local', 'reason' => 'safe_stop']);
+                $db->exec('COMMIT');
+            } catch (Throwable $e) {
+                try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+                throw $e;
+            }
+        }
+        $r = shiori_enqueue($prompt, $route === 'codex' ? 'open' : 'closed');
         if ($r['stage'] === 'not_sent') {
             if ((int) $row['attempts'] >= SHIORI_ENQUEUE_MAX_ATTEMPTS) {
                 shiori_finish($db, $row, 'failed', null, 'デーモンへ接続できなかったため実行できませんでした', $actor, 'failed');
@@ -961,7 +1076,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
@@ -969,9 +1084,10 @@ function shiori_cmd_run(): int
         }
         $row['task_id'] = $taskId;
     }
-    // タスクの完了を待つ（リースを延長しながら）。
+    // タスクの完了を待つ（リースを延長しながら）。モードはタスク行の
+    // 実績に従う（経路切替で open になったタスクも同じ規則で待つ）。
     $taskId = (int) $row['task_id'];
-    $res = shiori_poll_task($db, $row, $taskId);
+    $res = shiori_poll_task($db, $row, $taskId, null);
     if ($res['outcome'] === 'missing') {
         shiori_finish($db, $row, 'unknown', null, '投入したタスクを確認できなかったため、結果不明として記録しました', $actor, 'unknown');
         shiori_notify_updated((int) $row['chat_id']);
@@ -979,14 +1095,14 @@ function shiori_cmd_run(): int
         return 0;
     }
     if ($res['outcome'] === 'empty') {
-        shiori_finish($db, $row, 'failed', null, 'ローカルLLMの応答が空でした', $actor, 'failed');
+        shiori_finish($db, $row, 'failed', null, (($res['task_mode'] ?? '') === 'open' ? 'Codexワーカーの応答が空でした' : 'ローカルLLMの応答が空でした'), $actor, 'failed');
         echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'empty_result'], JSON_UNESCAPED_UNICODE) . "\n";
         shiori_notify_updated((int) $row['chat_id']);
         return 0;
     }
     if ($res['outcome'] === 'failed') {
         $fk = (string) ($res['finish_kind'] ?? '');
-        shiori_finish($db, $row, 'failed', null, 'ローカルLLMタスクが失敗しました' . ($fk !== '' ? '（' . $fk . '）' : ''), $actor, 'failed');
+        shiori_finish($db, $row, 'failed', null, (($res['task_mode'] ?? '') === 'open' ? 'Codexワーカータスクが失敗しました' : 'ローカルLLMタスクが失敗しました') . ($fk !== '' ? '（' . $fk . '）' : ''), $actor, 'failed');
         shiori_notify_updated((int) $row['chat_id']);
         echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'task_failed'], JSON_UNESCAPED_UNICODE) . "\n";
         return 0;

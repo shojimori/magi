@@ -592,7 +592,7 @@ function movie_edit_sanitize($v): array {
     $d['cuts'][]=$n; }
   return $d; }
 function project_setting_keys(): array { return ['chat_viewpoints','chat_rounds','chat_cap','image_template_id','image_touch_id','movie_duration_sec','movie_subtitles','movie_subtitle_font','character_id','bgm_id','story','voice','movie_edit']; }
-function common_setting_keys(): array { return ['mode','input_send_mode','image_templates','image_touches','characters','bgm_presets']; }
+function common_setting_keys(): array { return ['mode','input_send_mode','persona_model','image_templates','image_touches','characters','bgm_presets']; }
 function settings_scope(): array { return ['project'=>project_setting_keys(),'common'=>array_merge(common_setting_keys(),['display']),'user'=>['external']]; }
 function current_project_id(): ?int { try{ $cur=get_current_project_raw(wdb());
   if($cur===false) return null;
@@ -677,7 +677,7 @@ function settings_lock() { global $WEBUI_DATA; $h=lock_open($WEBUI_DATA.'/settin
   if(!$h||!flock($h,LOCK_EX)) json_out(['error'=>'設定ファイルのロックを取得できませんでした','error_code'=>'lock_acquire'],500) /* phpLockWriteCode */; return $h; }
 function chat_settings($pid=null): array { global $WEBUI_DATA;
   if($pid===null) $pid=current_project_id()??0; $pid=inum($pid,-2); if($pid<-1) $pid=0; // chatSettingsPidStrict: '1.9' must not load project 1 settings, -1 legacy seed kept
-  $d=['chat_viewpoints'=>1,'chat_rounds'=>1,'chat_cap'=>4000,'mode'=>'local','input_send_mode'=>'button',
+  $d=['chat_viewpoints'=>1,'chat_rounds'=>1,'chat_cap'=>4000,'mode'=>'local','input_send_mode'=>'button','persona_model'=>'local',
     'image_templates'=>[
       ['id'=>'std-16x9','name'=>'横長','ratio'=>'16:9','width'=>1920,'height'=>1080],
       ['id'=>'std-1x1','name'=>'正方形','ratio'=>'1:1','width'=>1024,'height'=>1024],
@@ -689,6 +689,7 @@ function chat_settings($pid=null): array { global $WEBUI_DATA;
   if(is_array($j)) foreach(['chat_viewpoints','chat_rounds','chat_cap'] as $k){ $iv=inum($j[$k]??null,PHP_INT_MIN); if($iv!==PHP_INT_MIN) $d[$k]=$iv; }
   if(is_array($j) && in_array($j['mode']??'',['open','local'],true)) $d['mode']=$j['mode'];
   if(is_array($j) && in_array($j['input_send_mode']??'',['enter','button'],true)) $d['input_send_mode']=$j['input_send_mode'];
+  if(is_array($j) && in_array($j['persona_model']??'',['local','codex'],true)) $d['persona_model']=$j['persona_model']; /* personaModelSetting: persona category (operator-only UI); the key name stays neutral so nothing persona-specific is exposed to non-operator accounts */
   if(is_array($j) && isset($j['image_templates']) && is_array($j['image_templates'])) $d['image_templates']=image_templates_sanitize($j['image_templates']);
   if(is_array($j) && isset($j['image_template_id'])) $d['image_template_id']=preg_replace('/[^A-Za-z0-9_-]/','',sstr($j['image_template_id']));
   if(is_array($j) && isset($j['image_touches']) && is_array($j['image_touches'])) $d['image_touches']=image_touches_sanitize($j['image_touches']);
@@ -2274,6 +2275,7 @@ if($api!==null){
           if($iv!==PHP_INT_MIN) $cur[$k]=max($r[0],min($r[1],$iv)); }
         if($commonWritable && isset($b['mode']) && in_array($b['mode'],['open','local'],true)) $cur['mode']=$b['mode'];
         if($commonWritable && isset($b['input_send_mode']) && in_array($b['input_send_mode'],['enter','button'],true)) $cur['input_send_mode']=$b['input_send_mode'];
+        if($commonWritable && isset($b['persona_model']) && in_array($b['persona_model'],['local','codex'],true)) $cur['persona_model']=$b['persona_model']; /* personaModelSetting */
         if($commonWritable && isset($b['image_templates']) && is_array($b['image_templates'])) $cur['image_templates']=image_templates_sanitize($b['image_templates']);
         if(isset($b['image_template_id'])) $cur['image_template_id']=preg_replace('/[^A-Za-z0-9_-]/','',sstr($b['image_template_id']));
         if(!in_array($cur['image_template_id'],array_column($cur['image_templates'],'id'),true)) $cur['image_template_id']='';
@@ -4007,6 +4009,7 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <button type="button" class="setcat" onclick="showSettingsPane('story')"><span class="catlabel"><span class="caticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span>ストーリー設定</span><span class="setscope">プロジェクト</span></span><span>›</span></button>
 <button type="button" class="setcat" onclick="showSettingsPane('voice')"><span class="catlabel"><span class="caticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg></span><span>ボイス設定</span><span class="setscope">プロジェクト</span></span><span>›</span></button>
 <button type="button" class="setcat" onclick="showSettingsPane('external')"><span class="catlabel"><span class="caticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span><span>外部サービス連携</span><span class="setscope">ユーザーごと</span></span><span>›</span></button>
+<?php if(is_operator()): ?><button type="button" class="setcat" onclick="showSettingsPane('persona')"><span class="catlabel"><span class="caticon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span><span>ペルソナ</span><span class="setscope">共通</span></span><span>›</span></button><?php endif; ?>
 </div>
 <div id="settings-display" class="setpane" style="display:none">
 <button type="button" class="setback" onclick="showSettingsPane(null)">‹ 表示設定</button>
@@ -4117,6 +4120,10 @@ body.mode-local #assetdrop{border-color:rgba(167,139,250,.40)}
 <div id="external_user" style="padding:2px 12px 10px;opacity:.75"></div>
 <div id="external_list"></div>
 </div>
+<?php if(is_operator()): ?><div id="settings-persona" class="setpane" style="display:none">
+<button type="button" class="setback" onclick="showSettingsPane(null)">‹ ペルソナ</button>
+<label>栞のモデル <select id="set_persona_model"><option value="local">ローカル（Qwen4）</option><option value="codex">Codex</option></select></label>
+</div><?php endif; ?>
 <div class="setfoot"><button type="button" onclick="revertSettings()">変更前に戻す</button> <button type="button" onclick="saveSettings()">変更を保存</button> <span id="setmsg"></span></div>
 </div>
 <div id="assetbackdrop" style="display:none" onclick="closeAssets()"></div><div id="assets" class="card" role="dialog" aria-modal="true" style="display:none"><button class="closebtn" type="button" aria-label="閉じる" onclick="closeAssets()">×</button><div id="assetdrop" role="button" tabindex="0" title="クリックでアップロード／ドラッグ＆ドロップ／Ctrl+Vで追加">＋ アセット追加（アップロード・ドロップ・Ctrl+V）</div><input type="file" id="assetinput" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none"><div id="asset_list"></div></div>
@@ -4427,6 +4434,7 @@ async function login(){if(loginInFlight){clog('login busy blocked'+errReason({er
 function showSettingsPane(name){document.getElementById('settings-cats').style.display=name?'none':'block';
  for(const p of['display','chat','image','image-new','image-list','image-touch','movie','input','character','bgm','story','voice','external'])
   document.getElementById('settings-'+p).style.display=name===p?'block':'none';
+ const _personaPane=document.getElementById('settings-persona');if(_personaPane)_personaPane.style.display=name==='persona'?'block':'none'; /* personaPaneOperatorOnly: the pane is rendered only for the operator account */
  if(name==='image-list')renderTemplates(); if(name==='image-touch')renderTouches(); if(name==='bgm')renderBgm(); if(name==='story')renderStoryCharacters(); if(name==='external'){renderExternal();loadExternal();} if(name==='voice')loadVoiceGenerations(); if(name==='character'){renderCharacters();fillCharacterAssets(document.getElementById('character_reference_asset')?.value||'');}}
 const EXT_SERVICES=[
  {id:'gmail',name:'Gmail',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>'},
@@ -4705,7 +4713,7 @@ function snapshotSettings(){settingsSnapshot={
  brightness:{open:magiBrightness.open,local:magiBrightness.local},
  font:{family:magiFont.family,size:magiFont.size},
  image_templates:JSON.parse(JSON.stringify(imageTemplates)),image_template_id:imageTemplateId,image_touches:JSON.parse(JSON.stringify(imageTouches)),image_touch_id:imageTouchId,
- input_send_mode:inputSendMode,
+ input_send_mode:inputSendMode,persona_model:document.getElementById('set_persona_model')?.value??'local', /* personaModelSetting */
  movie_duration_sec:document.getElementById('set_movie_duration').value,
  movie_subtitles:document.getElementById('set_movie_subtitles').value,
  movie_subtitle_font:document.getElementById('set_movie_subtitle_font').value,
@@ -4727,6 +4735,7 @@ async function loadSettings(force){const pid=settingsPid();
  document.getElementById('set_cap').value=(Number.isInteger(st.chat_cap)&&st.chat_cap>=500&&st.chat_cap<=10000)?st.chat_cap:4000; /* jsSettingsLoadStrict */renderMode(st.mode);
  imageTemplates=Array.isArray(st.image_templates)?st.image_templates:[];imageTemplateId=typeof st.image_template_id==='string'?st.image_template_id:'';renderTemplates();imageTouches=Array.isArray(st.image_touches)?st.image_touches:[];imageTouchId=typeof st.image_touch_id==='string'?st.image_touch_id:'';renderTouches(); // settingsArrayGuard
  applyInputSendMode(st.input_send_mode);
+ const _pmEl=document.getElementById('set_persona_model');if(_pmEl)_pmEl.value=st.persona_model==='codex'?'codex':'local'; /* personaModelSetting */
  document.getElementById('set_movie_duration').value=(Number.isInteger(st.movie_duration_sec)&&st.movie_duration_sec>=1&&st.movie_duration_sec<=3600)?st.movie_duration_sec:30; /* jsSettingsLoadStrict */
  document.getElementById('set_movie_subtitles').value=(st.movie_subtitles===false||st.movie_subtitles===0||st.movie_subtitles==='false'||st.movie_subtitles==='0')?'0':'1'; /* jsSettingsLoadStrict: 'false' string must turn subtitles off */
  document.getElementById('set_movie_subtitle_font').value=(['notosansjp','notoserifjp','notosansmono','notosans','notoserif','notosansmonocjkjp','zenmarugothic','mplusrounded','kosugimaru','hachimarupop','mochiypopone','kiwimaru','yuseimagic','kaiseidecol','mplus1p','bizudpgothic','delagothicone','darumadrop','dotgothic16','kleeone','yomogi','zenkurenaido','yujisyuku','yujiboku','yujimai','newtegomin','reggaeone','rampartone','shipporiminchob1','zenoldmincho'].includes(st.movie_subtitle_font))?st.movie_subtitle_font:''; /* jsNotoSubtitleAllowlist: 'notoevil' must not blank select or trigger css load */ ensureNotoCss(document.getElementById('set_movie_subtitle_font').value);
@@ -4737,7 +4746,7 @@ async function saveSettings(){if(settingsSaving){clog('settings save busy blocke
  chat_viewpoints:strictDomNum('set_viewpoints'), /* jsSettingsNumStrict */
  chat_rounds:strictDomNum('set_rounds'), /* jsSettingsNumStrict */
  chat_cap:strictDomNum('set_cap'), /* jsSettingsNumStrict */
- input_send_mode:inputSendMode,
+ input_send_mode:inputSendMode,persona_model:document.getElementById('set_persona_model')?.value, /* personaModelSetting: undefined on non-operator renders is dropped from the JSON body, leaving the stored value untouched */
  image_templates:imageTemplates,image_template_id:imageTemplateId,image_touches:imageTouches,image_touch_id:imageTouchId,
  movie_duration_sec:strictDomNum('set_movie_duration')||30, /* jsSettingsNumStrict: '1e999' duration must fall back to 30 */
  movie_subtitles:document.getElementById('set_movie_subtitles').value==='1',
@@ -4759,6 +4768,7 @@ function revertSettings(){if(!settingsSnapshot){clog('settings revert no-snapsho
  try{lsSet('magiBrightnessOpen',String(sn.brightness.open));
  lsSet('magiBrightnessLocal',String(sn.brightness.local));}catch(e){try{clog('settings revert persist storage-error'+errReason(e));}catch(_){}} /* jsSettingsPersistReason */
  applyBrightness();if(sn.font){magiFont.family=sn.font.family;magiFont.size=sn.font.size;applyFont();persistFont();}if(sn.input_send_mode)applyInputSendMode(sn.input_send_mode);
+ if(sn.persona_model!==undefined){const _rpm=document.getElementById('set_persona_model');if(_rpm)_rpm.value=sn.persona_model==='codex'?'codex':'local';} /* personaModelSetting */
  if(Array.isArray(sn.image_templates)){imageTemplates= /* jsRevertDefArraySafe: non-array snapshot list must not crash render/create */JSON.parse(JSON.stringify(sn.image_templates));
   imageTemplateId=typeof sn.image_template_id==='string'?sn.image_template_id:''; /* jsRevertSnapshotStrict: object id must not poison state */renderTemplates();}
  if(Array.isArray(sn.image_touches))imageTouches= /* jsRevertDefArraySafe */JSON.parse(JSON.stringify(sn.image_touches));
