@@ -10,6 +10,15 @@
 // アニメ制作ニュース（アニメ！アニメ！のRSS）も種に加える。食べ物の話題
 // （渋谷・新橋・神田・神保町エリアのグルメ・スイーツ・期間限定）は Google
 // ニュースのRSS検索（公開見出しの集約）から、エリア名と食の語で選んで拾う。
+// 季節枠（追加指定、同日）: 旬の食べ物・年中行事・季節のイベントを、静的な
+// 対応表（SEED_SEASON_EVENTS / SEED_SEASON_FOODS）から日付で選んで1枠だけ
+// 加える。該当する時期（行事の数日前〜当日、旬の盛り）にだけ入り、ウェブ
+// 取得はしない。朝シードでは季節枠がある日に時事1件を譲り（全体7件・本が
+// 主を維持）、テロップ見出しにも同じ枠が入る。
+// コンビニスイーツ（追加指定、同日）: 食の話題の材料に、コンビニスイーツの
+// 新作（季節限定を優先）を Google ニュースのRSS検索から加える。栞の設定
+// （コンビニスイーツ、とりわけ季節限定物に目がない）と季節枠の相性のため、
+// 限定の語を含む品を食の材料の先頭に置く。
 // WebUIテロップの
 // 埋め草も、この取得役の news サブコマンドが書く見出しファイルを使う。
 // 絶対の除外指定（同日）: スポーツ関連は載せない。スポーツ分野のフィードは
@@ -26,7 +35,8 @@
 //      {"kind":"article","title":"記事題名","author":"","note":"連載名","source":"好書好日"},
 //      {"kind":"news","title":"見出し","author":"","note":"主要","source":"Yahoo!ニュース"},
 //      {"kind":"event","title":"イベント名","author":"","note":"12/16〜12/17","source":"東京ビッグサイト"},
-//      {"kind":"anime","title":"見出し","author":"","note":"","source":"アニメ！アニメ！"}]}
+//      {"kind":"anime","title":"見出し","author":"","note":"","source":"アニメ！アニメ！"},
+//      {"kind":"season","title":"もうすぐ冬至","author":"","note":"12月21日","source":"季節"}]}
 // 描画と文脈への混ぜ方は shiori-worker.php 側の責務とし、ここでは材料の
 // 収集と整形（短く切り詰める）だけを行う。本文の転載はしない（書誌情報・
 // 記事題名・ニュース見出しと分類のみ）。
@@ -41,6 +51,8 @@
 //                                   見出しファイル（MAGI_NEWS_HEADLINES_FILE）を書く。
 //                                   取得役（seed_fetch_yahoo）は朝シードと共有し、こちらは
 //                                   鮮度のため30分ごとに回す。朝シードには触れない。
+//   shiori-morning-seed.php season [YYYY-MM-DD]
+//                                   季節枠の選択だけを確認する（検証用）。
 //
 // 環境変数（テスト用）: SHIORI_SEED_FILE で保存先パスを差し替える。
 declare(strict_types=1);
@@ -61,6 +73,60 @@ const SEED_FOOD_AREAS = ['神保町', '渋谷', '新橋', '神田'];
 const SEED_FOOD_WORDS = ['グルメ', 'スイーツ', 'カフェ', '喫茶', 'ランチ', 'レストラン', '食堂', 'カレー', 'ラーメン', 'ケーキ', 'パフェ', 'プリン', 'アイス', 'チョコ', 'メニュー', 'ベーカリー', '居酒屋', 'ダイニング', 'フード', '美味しい', '味覚', '特産', 'パン屋'];
 const SEED_FOOD_WEAK_WORDS = ['フェア', '催事', '期間限定'];
 const SEED_FOOD_TECH_WORDS = ['Apple', 'iPhone', 'スマホ', '家電', 'パソコン', 'Watch', 'セール'];
+const SEED_CONV_RSS = 'https://news.google.com/rss/search?q=%E3%82%B3%E3%83%B3%E3%83%93%E3%83%8B%E3%82%B9%E3%82%A4%E3%83%BC%E3%83%84%20%28%E6%96%B0%E4%BD%9C%20OR%20%E6%96%B0%E5%95%86%E5%93%81%20OR%20%E6%9C%9F%E9%96%93%E9%99%90%E5%AE%9A%20OR%20%E9%99%90%E5%AE%9A%29&hl=ja&gl=JP&ceid=JP:ja';
+// コンビニ名（題名に含まれる表記 => 種の注記に使う短い名）。
+const SEED_CONV_STORES = ['セブンイレブン' => 'セブン', 'セブン' => 'セブン', 'ローソン' => 'ローソン', 'ファミリーマート' => 'ファミマ', 'ファミマ' => 'ファミマ', 'ミニストップ' => 'ミニストップ'];
+const SEED_CONV_WORDS = ['スイーツ', 'ケーキ', 'プリン', 'パフェ', 'アイス', 'シュークリーム', 'どら焼き', 'ワッフル', 'モンブラン', 'ティラミス', 'チョコ', 'タルト', 'ムース', 'ゼリー', '大福', 'ロールケーキ', 'エクレア', 'カスタード', 'ソフトクリーム', 'デザート', 'クレープ', 'バウムクーヘン', 'カヌレ', 'マカロン'];
+// 季節の年中行事（静的な対応表）。main=本日、from/to=話題にしてよい期間
+// （行事の数日前〜当日を基本に、行事の性質で後ろにも幅を持つ）。detail は
+// 尋ねられた時用の短い控え。スポーツ行事は入れない（絶対除外）。
+const SEED_SEASON_EVENTS = [
+    ['name' => 'お正月', 'main' => '01-01', 'from' => '01-01', 'to' => '01-03', 'detail' => '新しい年の始まり。神社へ初詣に行く頃で、お雑煮やおせちの季節です。'],
+    ['name' => '七草粥', 'main' => '01-07', 'from' => '01-05', 'to' => '01-07', 'detail' => '1月7日は七草粥の日。お正月で疲れた胃を休める、春の七草のお粥です。'],
+    ['name' => '鏡開き', 'main' => '01-11', 'from' => '01-09', 'to' => '01-11', 'detail' => 'お正月の鏡餅を割って、お汁粉やお雑煮で食べる日です。'],
+    ['name' => '節分', 'main' => '02-03', 'from' => '01-31', 'to' => '02-03', 'detail' => '立春の前日。豆まきをして、恵方巻を食べる日です。'],
+    ['name' => 'バレンタイン', 'main' => '02-14', 'from' => '02-10', 'to' => '02-14', 'detail' => 'チョコレートを贈る日。お店に限定チョコが並ぶ頃です。'],
+    ['name' => 'ひな祭り', 'main' => '03-03', 'from' => '02-27', 'to' => '03-03', 'detail' => '桃の節句。ひなあられやちらし寿司で祝う、女の子の日です。'],
+    ['name' => 'ホワイトデー', 'main' => '03-14', 'from' => '03-11', 'to' => '03-14', 'detail' => 'バレンタインのお返しの日。マシュマロやクッキーが定番です。'],
+    ['name' => 'お花見', 'main' => '03-27', 'from' => '03-20', 'to' => '04-05', 'detail' => '桜の咲く頃。満開の桜の下でお花見をする季節です。'],
+    ['name' => '端午の節句', 'main' => '05-05', 'from' => '05-01', 'to' => '05-05', 'detail' => 'こどもの日。柏餅やちまきを食べて、菖蒲湯に入る日です。'],
+    ['name' => '七夕', 'main' => '07-07', 'from' => '07-03', 'to' => '07-07', 'detail' => '笹に短冊を吊るす星祭り。そうめんを食べる習慣もあります。'],
+    ['name' => '土用', 'main' => '07-25', 'from' => '07-18', 'to' => '08-06', 'detail' => '夏の土用の時期。うなぎを食べて暑さを乗り切る習慣があります。'],
+    ['name' => '夏祭り・花火', 'main' => '08-01', 'from' => '07-20', 'to' => '08-25', 'detail' => '各地で夏祭りや花火大会がある頃。屋台の食べ物も楽しみです。'],
+    ['name' => 'お盆', 'main' => '08-13', 'from' => '08-10', 'to' => '08-16', 'detail' => 'ご先祖さまを迎えるお盆の頃。帰省やお墓参りの季節です。'],
+    ['name' => 'お月見', 'main' => '09-25', 'from' => '09-20', 'to' => '09-30', 'detail' => '十五夜のお月見の頃。月見団子や里芋をお供えします。'],
+    ['name' => 'ハロウィン', 'main' => '10-31', 'from' => '10-26', 'to' => '10-31', 'detail' => 'かぼちゃのお菓子が並ぶ頃。仮装のイベントもあります。'],
+    ['name' => '七五三', 'main' => '11-15', 'from' => '11-11', 'to' => '11-15', 'detail' => '子どもの成長を祝う日。千歳飴を手にした晴れ着姿が見られる頃です。'],
+    ['name' => '紅葉', 'main' => '11-20', 'from' => '11-10', 'to' => '12-05', 'detail' => '山や庭園の紅葉が見頃の頃。秋が深まっていきます。'],
+    ['name' => '冬至', 'main' => '12-21', 'from' => '12-16', 'to' => '12-22', 'detail' => '一年でいちばん夜が長い日。ゆず湯に入って、かぼちゃを食べます。'],
+    ['name' => 'クリスマス', 'main' => '12-25', 'from' => '12-10', 'to' => '12-25', 'detail' => '街がイルミネーションで明るくなる頃。ケーキやチキンの季節です。'],
+    ['name' => '大晦日', 'main' => '12-31', 'from' => '12-27', 'to' => '12-31', 'detail' => '一年の終わりの日。年越しそばを食べて、除夜の鐘を聞く頃です。'],
+];
+// 旬の食べ物（静的な対応表）。from/to=旬の期間（盛りを中心に置く）。
+const SEED_SEASON_FOODS = [
+    ['name' => '金柑', 'from' => '01-05', 'to' => '02-20', 'detail' => '皮ごと食べる小さな柑橘。のどの薬にもなる冬の実です。'],
+    ['name' => '菜の花', 'from' => '02-01', 'to' => '03-20', 'detail' => '春を告げるほろ苦い青菜。おひたしや辛子和えが定番です。'],
+    ['name' => 'あさり', 'from' => '03-01', 'to' => '05-15', 'detail' => '春はあさりの季節。潮干狩りや酒蒸しが楽しみです。'],
+    ['name' => 'たけのこ', 'from' => '03-15', 'to' => '04-30', 'detail' => '春の山の味。掘りたては香りがよく、煮物やご飯にします。'],
+    ['name' => '新茶', 'from' => '04-25', 'to' => '05-31', 'detail' => '八十八夜の頃の新茶。香りがよく、色も鮮やかです。'],
+    ['name' => '初鰹', 'from' => '05-01', 'to' => '06-15', 'detail' => '「目に青葉、山ほととぎす、初鰹」。初夏の味です。'],
+    ['name' => 'さくらんぼ', 'from' => '06-05', 'to' => '07-10', 'detail' => '初夏の短い旬。艶のある赤い実は、宝石みたいです。'],
+    ['name' => 'とうもろこし', 'from' => '06-20', 'to' => '08-20', 'detail' => '茹でたての甘さが一番。夏の畑の味です。'],
+    ['name' => '桃', 'from' => '07-01', 'to' => '08-15', 'detail' => '香りのよい夏の果物。冷やしてそのままが一番です。'],
+    ['name' => 'すいか', 'from' => '07-10', 'to' => '08-20', 'detail' => '夏の風物詩。塩を少し振ると甘さが引き立ちます。'],
+    ['name' => 'ぶどう', 'from' => '08-15', 'to' => '09-30', 'detail' => '秋の始めの果物。巨峰やシャインマスカットが出回る頃です。'],
+    ['name' => '梨', 'from' => '08-20', 'to' => '10-05', 'detail' => 'みずみずしくて、歯ざわりのよい秋の果物です。'],
+    ['name' => 'さんま', 'from' => '09-01', 'to' => '10-20', 'detail' => '秋の味覚の代表。塩焼きに大根おろしとすだちが定番です。'],
+    ['name' => '栗', 'from' => '09-15', 'to' => '10-31', 'detail' => '栗ご飯や渋皮煮に。ほくほくした秋の甘さです。'],
+    ['name' => '新米', 'from' => '09-20', 'to' => '11-15', 'detail' => '炊きたての香りと艶が違う、秋の実りです。'],
+    ['name' => 'さつまいも', 'from' => '09-20', 'to' => '11-30', 'detail' => '焼き芋が美味しい季節。ほくほく甘い秋の味です。'],
+    ['name' => '柿', 'from' => '10-15', 'to' => '11-30', 'detail' => '栄養のある秋の実。熟すと甘く、干し柿にもします。'],
+    ['name' => 'りんご', 'from' => '10-20', 'to' => '12-25', 'detail' => '蜜の入った冬のりんご。そのままでも、焼いても美味しいです。'],
+    ['name' => '牡蠣', 'from' => '11-01', 'to' => '02-28', 'detail' => '「海のミルク」。鍋やフライで美味しい冬の味覚です。'],
+    ['name' => 'みかん', 'from' => '11-15', 'to' => '02-10', 'detail' => '冬の炬燵の定番。手でむけて食べる、甘酸っぱい冬の味です。'],
+    ['name' => 'ゆず', 'from' => '11-20', 'to' => '01-10', 'detail' => '香りのよい冬の柑橘。冬至のゆず湯や、料理の香りづけに。'],
+    ['name' => 'いちご', 'from' => '12-15', 'to' => '03-31', 'detail' => '冬から春が旬。甘酸っぱくて、ケーキや大福の主役です。'],
+];
 // スポーツ関連の語（Mori絶対除外指定）。分野フィードは使わず、題名にこれらの
 // 語を含むものは媒体を問わず選ばない（機械的な線引き。編集判断はしない）。
 const SEED_SPORTS_WORDS = ['野球', 'サッカー', 'ゴルフ', 'テニス', 'ラグビー', '相撲', '競馬', '競輪', '競艇', 'ボクシング', '格闘技', 'オリンピック', '五輪', 'パラリンピック', 'ワールドカップ', 'Jリーグ', '甲子園', '駅伝', 'プロ野球', '大谷翔平', 'バスケットボール', 'バレーボール', 'フィギュアスケート', '卓球', 'バドミントン', '柔道', 'マラソン', '日本代表', 'メダリスト', 'スポーツ', '阪神', 'タイガース', 'ジャイアンツ', 'カープ', 'ドラゴンズ', 'スワローズ', 'ベイスターズ', 'ホークス', 'ファイターズ', 'マリーンズ', 'ライオンズ', 'イーグルス', 'バファローズ', 'アントラーズ', 'エスパルス', 'グランパス', 'ヴィッセル', 'サンフレッチェ', 'コンサドーレ', 'ガンバ', 'セレッソ', 'フロンターレ', 'マリノス', 'ベルマーレ', 'アルビレックス', 'ジュビロ', '本塁打', 'ホームラン', '投手', '完投', 'サヨナラ', '満塁', '盗塁', '三振', '防御率', '先発登板', '打点', '安打', '得点王', '決勝', '準決勝', '優勝'];
@@ -274,6 +340,99 @@ function seed_news_ok(string $title): bool
         }
     }
     return seed_sports_ok($title);
+}
+
+// 'MM-DD' を、うるう年を無視した通年（365日）の通算日にする。
+function seed_md_day(string $md): int
+{
+    static $cum = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    $m = (int) substr($md, 0, 2);
+    $d = (int) substr($md, 3, 2);
+    return $cum[max(0, min(11, $m - 1))] + $d;
+}
+
+// 期間内かどうか（年末をまたぐ期間も扱う）。
+function seed_md_in(string $md, string $from, string $to): bool
+{
+    $t = seed_md_day($md);
+    $f = seed_md_day($from);
+    $e = seed_md_day($to);
+    if ($f <= $e) {
+        return $t >= $f && $t <= $e;
+    }
+    return $t >= $f || $t <= $e;
+}
+
+// 通年での円環距離（0〜182）。
+function seed_md_circular_diff(int $a, int $b): int
+{
+    $d = abs($a - $b) % 365;
+    return $d > 182 ? 365 - $d : $d;
+}
+
+// 季節枠: その日（'YYYY-MM-DD'）に合う季節の話題を1件だけ選ぶ。行事を優先し
+// （本日にいちばん近いものを1件）、無ければ旬の盛りにいちばん近い食べ物を
+// 1件。どちらも時期の外なら null（枠は入らない）。
+function seed_seasonal_topic(string $ymd): ?array
+{
+    $md = substr($ymd, 5);
+    $today = seed_md_day($md);
+    $best = null;
+    $bestAbs = PHP_INT_MAX;
+    $bestOff = 0;
+    foreach (SEED_SEASON_EVENTS as $ev) {
+        if (!seed_md_in($md, $ev['from'], $ev['to'])) {
+            continue;
+        }
+        $off = (seed_md_day($ev['main']) - $today + 365) % 365;
+        if ($off > 182) {
+            $off -= 365;
+        }
+        if (abs($off) < $bestAbs) {
+            $best = $ev;
+            $bestAbs = abs($off);
+            $bestOff = $off;
+        }
+    }
+    if ($best !== null) {
+        $name = (string) $best['name'];
+        $title = $bestOff === 0 ? '今日は' . $name : ($bestOff > 0 ? 'もうすぐ' . $name : $name . 'の頃');
+        $note = ((int) substr((string) $best['main'], 0, 2)) . '月' . ((int) substr((string) $best['main'], 3, 2)) . '日';
+        return [
+            'kind' => 'season',
+            'title' => $title,
+            'author' => '',
+            'note' => $note,
+            'source' => '季節',
+            'detail' => (string) $best['detail'],
+        ];
+    }
+    $best = null;
+    $bestDist = PHP_INT_MAX;
+    foreach (SEED_SEASON_FOODS as $fd) {
+        if (!seed_md_in($md, $fd['from'], $fd['to'])) {
+            continue;
+        }
+        $f = seed_md_day($fd['from']);
+        $len = (seed_md_day($fd['to']) - $f + 365) % 365;
+        $center = ($f + intdiv($len, 2)) % 365;
+        $dist = seed_md_circular_diff($today, $center);
+        if ($dist < $bestDist) {
+            $best = $fd;
+            $bestDist = $dist;
+        }
+    }
+    if ($best !== null) {
+        return [
+            'kind' => 'season',
+            'title' => '旬の' . (string) $best['name'],
+            'author' => '',
+            'note' => '旬',
+            'source' => '季節',
+            'detail' => (string) $best['detail'],
+        ];
+    }
+    return null;
 }
 
 // Yahoo!ニュースのトピックスRSSから見出しだけを拾う（本文は転載しない）。
@@ -544,6 +703,82 @@ function seed_fetch_food(int $want): array
     return $out;
 }
 
+// コンビニスイーツの新作: Google ニュースのRSS検索（コンビニスイーツ×新作・
+// 限定）から見出しだけを拾う。本文は取らない。コンビニ名（またはコンビニの
+// 語）とスイーツの語を含むものだけを選び、季節限定・期間限定の品を先に置く
+// （栞の設定「季節限定物に目がない」と季節枠との相性のため）。種の形は食の
+// 話題と同じ kind=food で、注記には店の短い名（無ければ「コンビニ」）を入れる。
+function seed_fetch_convsweets(int $want): array
+{
+    $xml = seed_http_get(SEED_CONV_RSS);
+    if ($xml === null) {
+        return [];
+    }
+    $prev = libxml_use_internal_errors(true);
+    $doc = simplexml_load_string($xml);
+    libxml_use_internal_errors($prev);
+    if ($doc === false || !isset($doc->channel->item)) {
+        return [];
+    }
+    $pool = [];
+    foreach ($doc->channel->item as $it) {
+        $title = seed_clean_text((string) $it->title);
+        $source = isset($it->source) ? seed_clean_text((string) $it->source) : '';
+        if ($source !== '' && str_ends_with($title, ' - ' . $source)) {
+            $title = trim(substr($title, 0, -strlen(' - ' . $source)));
+        }
+        if ($title === '' || !seed_news_ok($title)) {
+            continue;
+        }
+        $store = '';
+        foreach (SEED_CONV_STORES as $mark => $short) {
+            if (mb_strpos($title, $mark) !== false) {
+                $store = $short;
+                break;
+            }
+        }
+        if ($store === '' && mb_strpos($title, 'コンビニ') === false) {
+            continue;
+        }
+        $sweet = false;
+        foreach (SEED_CONV_WORDS as $w) {
+            if (mb_strpos($title, $w) !== false) {
+                $sweet = true;
+                break;
+            }
+        }
+        if (!$sweet) {
+            continue;
+        }
+        $desc = isset($it->description) ? seed_clean_text(strip_tags((string) $it->description)) : '';
+        if (mb_strlen($desc) < 12 || mb_strpos($desc, mb_substr($title, 0, 12)) === 0) {
+            $desc = '';
+        }
+        $pool[] = [
+            'kind' => 'food',
+            'title' => mb_substr($title, 0, 80),
+            'author' => '',
+            'note' => $store !== '' ? $store : 'コンビニ',
+            'source' => $source !== '' ? mb_substr($source, 0, 20) : 'コンビニスイーツ',
+            'detail' => mb_substr($desc, 0, 80),
+        ];
+    }
+    // 限定の品を最優先、次に新作・発売の新しい話題、最後に残り。
+    $limited = [];
+    $fresh = [];
+    $rest = [];
+    foreach ($pool as $row) {
+        if (mb_strpos($row['title'], '限定') !== false) {
+            $limited[] = $row;
+        } elseif (preg_match('/新作|新商品|発売|登場|新発売/u', $row['title'])) {
+            $fresh[] = $row;
+        } else {
+            $rest[] = $row;
+        }
+    }
+    return array_slice(array_merge($limited, $fresh, $rest), 0, $want);
+}
+
 function slow_path(): string
 {
     $env = getenv('TOPIC_CACHE_FILE');
@@ -553,10 +788,13 @@ function slow_path(): string
     return MAGI_TOPIC_CACHE_FILE;
 }
 
-// 変化の遅い話題（ビッグサイトのイベント、アニメ見出し）は取得を共有し、
-// 6時間はキャッシュを使う（朝シードとテロップ用取得の両方がここを通るため、
-// 外部への取得は最大でも数時間に1回になる）。取得に失敗した時は、古い
-// キャッシュがあればそれを使う。
+// 変化の遅い話題（ビッグサイトのイベント、アニメ見出し、食の材料）は取得を
+// 共有し、6時間はキャッシュを使う（朝シードとテロップ用取得の両方がここを
+// 通るため、外部への取得は最大でも数時間に1回になる）。取得に失敗した時は、
+// 古いキャッシュがあればそれを使う。
+// 食の材料は、コンビニスイーツの限定品を先頭に、エリアの食1件、残りの
+// コンビニスイーツ、残りのエリアの食の順に並べる（朝シードは先頭1件、
+// テロップは先頭2件を使うため、両方の顔ぶれがテロップに届く）。
 function seed_fetch_slow_topics(): array
 {
     $path = slow_path();
@@ -577,7 +815,18 @@ function seed_fetch_slow_topics(): array
     }
     $events = seed_fetch_bigsight(3);
     $anime = seed_fetch_anime(4);
-    $food = seed_fetch_food(4);
+    $conv = seed_fetch_convsweets(3);
+    $convLimited = [];
+    $convRest = [];
+    foreach ($conv as $c) {
+        if (mb_strpos($c['title'], '限定') !== false) {
+            $convLimited[] = $c;
+        } else {
+            $convRest[] = $c;
+        }
+    }
+    $areaFood = seed_fetch_food(4);
+    $food = array_merge($convLimited, array_slice($areaFood, 0, 1), $convRest, array_slice($areaFood, 1));
     if ($events === [] && $anime === [] && $food === [] && $cache !== null) {
         return [
             'events' => is_array($cache['events'] ?? null) ? $cache['events'] : [],
@@ -605,8 +854,10 @@ function seed_cmd_fetch(): int
     $events = array_slice($slow['events'], 0, 1);
     $anime = array_slice($slow['anime'], 0, 1);
     $food = array_slice($slow['food'], 0, 1);
-    $news = seed_fetch_yahoo(1);
-    $items = array_merge($books, $events, $anime, $food, $news);
+    // 季節枠がある日は、時事1件を譲る（全体7件・本が主を維持する）。
+    $season = seed_seasonal_topic(seed_today());
+    $news = $season === null ? seed_fetch_yahoo(1) : [];
+    $items = array_merge($books, $events, $anime, $food, $season === null ? [] : [$season], $news);
     if ($items === []) {
         // 取得できない日は種なし（古いファイルが残っていても日付照合で使われない）。
         echo json_encode(['ok' => true, 'seeded' => false, 'date' => seed_today()], JSON_UNESCAPED_UNICODE) . "\n";
@@ -630,7 +881,7 @@ function seed_cmd_fetch(): int
         return 1;
     }
     @chmod($path, 0644);
-    echo json_encode(['ok' => true, 'seeded' => true, 'date' => $data['date'], 'books' => count($books), 'events' => count($events), 'anime' => count($anime), 'food' => count($food), 'news' => count($news)], JSON_UNESCAPED_UNICODE) . "\n";
+    echo json_encode(['ok' => true, 'seeded' => true, 'date' => $data['date'], 'books' => count($books), 'events' => count($events), 'anime' => count($anime), 'food' => count($food), 'season' => $season === null ? 0 : 1, 'news' => count($news)], JSON_UNESCAPED_UNICODE) . "\n";
     return 0;
 }
 
@@ -638,9 +889,11 @@ function seed_cmd_fetch(): int
 // テロップ側は generated_at の鮮度で使うかどうかを判断する。
 function seed_cmd_news(): int
 {
-    $news = seed_fetch_yahoo(6);
+    // 季節枠がある日は Yahoo 見出しを1件譲り、全体12件を維持する。
+    $season = seed_seasonal_topic(seed_today());
+    $news = seed_fetch_yahoo($season === null ? 6 : 5);
     $slow = seed_fetch_slow_topics();
-    $items = array_merge($news, array_slice($slow['events'], 0, 2), array_slice($slow['anime'], 0, 2), array_slice($slow['food'], 0, 2));
+    $items = array_merge($news, $season === null ? [] : [$season], array_slice($slow['events'], 0, 2), array_slice($slow['anime'], 0, 2), array_slice($slow['food'], 0, 2));
     if ($items === []) {
         echo json_encode(['ok' => true, 'seeded' => false, 'date' => seed_today()], JSON_UNESCAPED_UNICODE) . "\n";
         return 0;
@@ -667,6 +920,17 @@ function seed_cmd_news(): int
     return 0;
 }
 
+// 季節枠の選択だけを確認する（検証用）。
+function seed_cmd_season(string $ymd): int
+{
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $ymd)) {
+        fwrite(STDERR, "season: bad date\n");
+        return 2;
+    }
+    echo json_encode(['date' => $ymd, 'season' => seed_seasonal_topic($ymd)], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+    return 0;
+}
+
 function seed_cmd_show(): int
 {
     $path = seed_path();
@@ -684,8 +948,9 @@ exit(match ($cmd) {
     'fetch' => seed_cmd_fetch(),
     'news' => seed_cmd_news(),
     'show' => seed_cmd_show(),
+    'season' => seed_cmd_season((string) ($argv[2] ?? seed_today())),
     default => (static function (): int {
-        fwrite(STDERR, "usage: shiori-morning-seed.php [fetch|news|show]\n");
+        fwrite(STDERR, "usage: shiori-morning-seed.php [fetch|news|show|season [YYYY-MM-DD]]\n");
         return 2;
     })(),
 });

@@ -721,6 +721,7 @@ function shiori_topic_seed(): array
         $eventLines = [];
         $animeLines = [];
         $foodLines = [];
+        $seasonLines = [];
         $detailLines = [];
         $count = 0;
         foreach ($items as $it) {
@@ -742,6 +743,9 @@ function shiori_topic_seed(): array
             } elseif (($it['kind'] ?? '') === 'food') {
                 $area = trim((string) ($it['note'] ?? ''));
                 $foodLines[] = '・' . mb_substr($title, 0, 60) . ($area !== '' ? '（' . mb_substr($area, 0, 10) . '）' : '');
+            } elseif (($it['kind'] ?? '') === 'season') {
+                $when = trim((string) ($it['note'] ?? ''));
+                $seasonLines[] = '・' . mb_substr($title, 0, 60) . ($when !== '' ? '（' . mb_substr($when, 0, 20) . '）' : '');
             } else {
                 $author = trim((string) ($it['author'] ?? ''));
                 $note = trim((string) ($it['note'] ?? ''));
@@ -785,6 +789,10 @@ function shiori_topic_seed(): array
         if ($foodLines !== []) {
             $lines[] = '食べ物:';
             array_push($lines, ...$foodLines);
+        }
+        if ($seasonLines !== []) {
+            $lines[] = '季節:';
+            array_push($lines, ...$seasonLines);
         }
         if ($newsLines !== []) {
             $lines[] = '時事:';
