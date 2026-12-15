@@ -11,7 +11,7 @@ class Daemon extends Common
     public const event_retry = 'task.retry';
     public const event_started = 'task.started';
     public const event_webui_reload = 'webui.reload';
-    public const event_kaori_updated = 'kaori.updated';
+    public const event_kaori_updated = 'inbox.updated';
     public const method_account_rate_limits_read = 'account/rateLimits/read';
     public const method_initialize = 'initialize';
     public const method_item_completed = 'item/completed';
@@ -1937,9 +1937,9 @@ class Daemon extends Common
             }
             if ($kaoriLimit !== null) {
                 $this->logger->debug('client kaori.updated rejected limit=' . $kaoriLimit . ' cid=' . $cid . ' (' . __LINE__ . ')'); /* daemonKaoriLimitLog: kaori.updated is restricted to clients that handshook on the local '/' path (the kaori-queue command; browser clients use /ws, the readonly feed /notify) and to one accepted broadcast per 5 seconds; a rejected request broadcasts nothing and is acknowledged with clients=0 and the limit kind */
-                $encKaori = $this->JSON_ENCODE(['event' => 'kaori.updated.sent', 'clients' => 0, 'limited' => $kaoriLimit]);
+                $encKaori = $this->JSON_ENCODE(['event' => 'inbox.updated.sent', 'clients' => 0, 'limited' => $kaoriLimit]);
                 if (!is_string($encKaori)) {
-                    $this->logger->debug('client response encode failed event=kaori.updated.sent clients=0 (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
+                    $this->logger->debug('client response encode failed event=inbox.updated.sent clients=0 (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
                 }
                 $this->wsSend($this->clients[$cid]['sock'], $encKaori, false);
                 return;
@@ -1948,9 +1948,9 @@ class Daemon extends Common
             $kaoriChat = $msg['chat_id'] ?? 0;
             $count = $this->broadcastKaoriUpdated(is_int($kaoriChat) ? $kaoriChat : (is_string($kaoriChat) && preg_match('/^[0-9]+$/', $kaoriChat) && strlen($kaoriChat) <= 18 ? (int) $kaoriChat : 0));
             $this->logger->debug('client kaori.updated accepted cid=' . $cid . ' clients=' . $count . ' (' . __LINE__ . ')'); /* daemonKaoriAcceptLog */
-            $encKaori = $this->JSON_ENCODE(['event' => 'kaori.updated.sent', 'clients' => $count]);
+            $encKaori = $this->JSON_ENCODE(['event' => 'inbox.updated.sent', 'clients' => $count]);
             if (!is_string($encKaori)) {
-                $this->logger->debug('client response encode failed event=kaori.updated.sent clients=' . $count . ' (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
+                $this->logger->debug('client response encode failed event=inbox.updated.sent clients=' . $count . ' (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
             }
             $this->wsSend($this->clients[$cid]['sock'], $encKaori, false);
         }
