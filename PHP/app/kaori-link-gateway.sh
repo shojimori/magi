@@ -24,7 +24,7 @@ fi
 
 verb="${parts[1]}"
 case "$verb" in
-  poll|claim|heartbeat|complete|fail|mark-unknown|resolve-unknown|reflect-retry|status|approval-verify|approval-consume) ;;
+  poll|claim|heartbeat|complete|fail|mark-unknown|resolve-unknown|reflect-retry|status|health-status|approval-verify|approval-consume) ;;
   *)
     echo '{"ok":false,"error_code":"forbidden_verb","error":"verb not allowed on this key"}'
     exit 1

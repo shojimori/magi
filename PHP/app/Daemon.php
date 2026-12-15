@@ -12,6 +12,7 @@ class Daemon extends Common
     public const event_started = 'task.started';
     public const event_webui_reload = 'webui.reload';
     public const event_kaori_updated = 'inbox.updated';
+    public const event_inbox_health = 'inbox.health';
     public const method_account_rate_limits_read = 'account/rateLimits/read';
     public const method_initialize = 'initialize';
     public const method_item_completed = 'item/completed';
@@ -62,6 +63,7 @@ class Daemon extends Common
     public $workerHandshakeSeen;
     public $lastReloadAt;
     public $lastKaoriAt;
+    public $lastInboxHealthAt;
     public $recoverFallbackSeen;
     public $unknownMethodSeen;
     public $claimIdSkipSeen;
@@ -94,6 +96,7 @@ class Daemon extends Common
         $this->workerHandshakeSeen = [];
         $this->lastReloadAt = 0; /* daemonClientReloadLimitLog: epoch of the last accepted webui.reload broadcast */
         $this->lastKaoriAt = 0; /* daemonKaoriLimitLog: epoch of the last accepted kaori.updated broadcast */
+        $this->lastInboxHealthAt = 0; /* daemonInboxHealthLimitLog: epoch of the last accepted inbox.health broadcast */
         $this->recoverFallbackSeen = [];
         $this->unknownMethodSeen = [];
         $this->claimIdSkipSeen = [];
@@ -1619,6 +1622,33 @@ class Daemon extends Common
         return $count;
     }
 
+    /* inbox.health: health-state transitions of the instruction channel's
+       executor, broadcast for the console. The payload is deliberately
+       generic (state names and a reason code only); it carries no persona
+       name, no instruction text and no result content. */
+    public function broadcastInboxHealth($state, $prev, $reason, $atEpoch)
+    {
+        $states = ['ready', 'unknown', 'unavailable', 'recovering'];
+        $st = is_string($state) && in_array($state, $states, true) ? $state : 'unknown';
+        $pv = is_string($prev) && in_array($prev, $states, true) ? $prev : '';
+        $rs = is_string($reason) && preg_match('/^[a-z0-9_]{1,64}$/', $reason) ? $reason : 'unspecified';
+        $at = is_int($atEpoch) ? $atEpoch : (is_string($atEpoch) && preg_match('/^[0-9]+$/', $atEpoch) && strlen($atEpoch) <= 18 ? (int) $atEpoch : 0);
+        $msg = $this->JSON_ENCODE(['event' => self::event_inbox_health, 'state' => $st, 'prev' => $pv, 'reason' => $rs, 'at' => $at]);
+        if (!is_string($msg)) {
+            $this->logger->debug('inbox health encode failed (' . __LINE__ . ')'); /* daemonInboxHealthEncodeLog: a failed encode must not broadcast empty frames */
+            return 0;
+        }
+        $count = 0;
+        foreach ($this->clients as $c) {
+            if ($c['handshaken']) {
+                $this->wsSend($c['sock'], $msg, false);
+                $count++;
+            }
+        }
+        $this->logger->debug(self::event_inbox_health . ' broadcast clients=' . $count . ' state=' . $st);
+        return $count;
+    }
+
     public function loadClientSecret()
     {
         /* daemonClientSecretLoadLog: the client-face secret is re-read on every write-path handshake, mirroring the worker token guards in connectWorker (no symlink, bounded read, token charset); any failure makes the secret unavailable and the handshake fails closed. The value itself is never logged. */
@@ -1953,6 +1983,56 @@ class Daemon extends Common
                 $this->logger->debug('client response encode failed event=inbox.updated.sent clients=' . $count . ' (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
             }
             $this->wsSend($this->clients[$cid]['sock'], $encKaori, false);
+        }
+        if (($msg['type'] ?? '') === self::event_inbox_health) {
+            $healthLimit = null;
+            if (($this->clients[$cid]['path'] ?? '') !== '/') {
+                $healthLimit = 'source';
+            } elseif (time() - $this->lastInboxHealthAt < 5) {
+                $healthLimit = 'rate';
+            }
+            $hStates = ['ready', 'unknown', 'unavailable', 'recovering'];
+            $hState = $msg['state'] ?? null;
+            $hPrev = $msg['prev'] ?? '';
+            $hReason = $msg['reason'] ?? '';
+            $hAt = $msg['at'] ?? 0;
+            if ($healthLimit === null
+                && !(is_string($hState) && in_array($hState, $hStates, true))
+                ) {
+                $healthLimit = 'invalid';
+            }
+            if ($healthLimit === null
+                && !(is_string($hPrev) && ($hPrev === '' || in_array($hPrev, $hStates, true)))
+                ) {
+                $healthLimit = 'invalid';
+            }
+            if ($healthLimit === null
+                && !(is_string($hReason) && preg_match('/^[a-z0-9_]{1,64}$/', $hReason))
+                ) {
+                $healthLimit = 'invalid';
+            }
+            if ($healthLimit === null
+                && !(is_int($hAt) ? $hAt > 0 : (is_string($hAt) && preg_match('/^[0-9]+$/', $hAt) && strlen($hAt) <= 18 && (int) $hAt > 0))
+                ) {
+                $healthLimit = 'invalid';
+            }
+            if ($healthLimit !== null) {
+                $this->logger->debug('client inbox.health rejected limit=' . $healthLimit . ' cid=' . $cid . ' (' . __LINE__ . ')'); /* daemonInboxHealthLimitLog: inbox.health is restricted to clients that handshook on the local '/' path (the kaori-health monitor; browser clients use /ws, the readonly feed /notify), to one accepted broadcast per 5 seconds, and to a strictly validated payload (state enum, reason code, epoch); a rejected request broadcasts nothing and is acknowledged with clients=0 and the limit kind */
+                $encHealth = $this->JSON_ENCODE(['event' => 'inbox.health.sent', 'clients' => 0, 'limited' => $healthLimit]);
+                if (!is_string($encHealth)) {
+                    $this->logger->debug('client response encode failed event=inbox.health.sent clients=0 (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
+                }
+                $this->wsSend($this->clients[$cid]['sock'], $encHealth, false);
+                return;
+            }
+            $this->lastInboxHealthAt = time();
+            $count = $this->broadcastInboxHealth($hState, $hPrev, $hReason, $hAt);
+            $this->logger->debug('client inbox.health accepted cid=' . $cid . ' clients=' . $count . ' (' . __LINE__ . ')'); /* daemonInboxHealthAcceptLog */
+            $encHealth = $this->JSON_ENCODE(['event' => 'inbox.health.sent', 'clients' => $count]);
+            if (!is_string($encHealth)) {
+                $this->logger->debug('client response encode failed event=inbox.health.sent clients=' . $count . ' (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
+            }
+            $this->wsSend($this->clients[$cid]['sock'], $encHealth, false);
         }
         if (($msg['type'] ?? '') === 'cancel' && isset($msg['id'])) {
             $iv = $msg['id'];
