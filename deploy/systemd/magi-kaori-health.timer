@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the MAGI Kaori health-check monitor periodically
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+AccuracySec=10s
+Unit=magi-kaori-health.service
+
+[Install]
+WantedBy=timers.target
