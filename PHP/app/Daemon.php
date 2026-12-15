@@ -11,6 +11,7 @@ class Daemon extends Common
     public const event_retry = 'task.retry';
     public const event_started = 'task.started';
     public const event_webui_reload = 'webui.reload';
+    public const event_kaori_updated = 'kaori.updated';
     public const method_account_rate_limits_read = 'account/rateLimits/read';
     public const method_initialize = 'initialize';
     public const method_item_completed = 'item/completed';
@@ -60,6 +61,7 @@ class Daemon extends Common
     public $clientHandshakeSeen;
     public $workerHandshakeSeen;
     public $lastReloadAt;
+    public $lastKaoriAt;
     public $recoverFallbackSeen;
     public $unknownMethodSeen;
     public $claimIdSkipSeen;
@@ -91,6 +93,7 @@ class Daemon extends Common
         $this->clientHandshakeSeen = [];
         $this->workerHandshakeSeen = [];
         $this->lastReloadAt = 0; /* daemonClientReloadLimitLog: epoch of the last accepted webui.reload broadcast */
+        $this->lastKaoriAt = 0; /* daemonKaoriLimitLog: epoch of the last accepted kaori.updated broadcast */
         $this->recoverFallbackSeen = [];
         $this->unknownMethodSeen = [];
         $this->claimIdSkipSeen = [];
@@ -1597,6 +1600,25 @@ class Daemon extends Common
         return $count;
     }
 
+    public function broadcastKaoriUpdated($chatId)
+    {
+        $cid = is_int($chatId) ? $chatId : (is_string($chatId) && preg_match('/^[0-9]+$/', $chatId) && strlen($chatId) <= 18 ? (int) $chatId : 0);
+        $msg = $this->JSON_ENCODE(['event' => self::event_kaori_updated, 'chat_id' => $cid, 'at' => $this->now()]);
+        if (!is_string($msg)) {
+            $this->logger->debug('kaori updated encode failed (' . __LINE__ . ')'); /* daemonKaoriEncodeLog: a failed encode must not broadcast empty frames */
+            return 0;
+        }
+        $count = 0;
+        foreach ($this->clients as $c) {
+            if ($c['handshaken']) {
+                $this->wsSend($c['sock'], $msg, false);
+                $count++;
+            }
+        }
+        $this->logger->debug(self::event_kaori_updated . ' broadcast clients=' . $count . ' chat=' . $cid);
+        return $count;
+    }
+
     public function loadClientSecret()
     {
         /* daemonClientSecretLoadLog: the client-face secret is re-read on every write-path handshake, mirroring the worker token guards in connectWorker (no symlink, bounded read, token charset); any failure makes the secret unavailable and the handshake fails closed. The value itself is never logged. */
@@ -1906,6 +1928,32 @@ class Daemon extends Common
             }
             $this->wsSend($this->clients[$cid]['sock'], $encReload, false);
         }
+        if (($msg['type'] ?? '') === self::event_kaori_updated) {
+            $kaoriLimit = null;
+            if (($this->clients[$cid]['path'] ?? '') !== '/') {
+                $kaoriLimit = 'source';
+            } elseif (time() - $this->lastKaoriAt < 5) {
+                $kaoriLimit = 'rate';
+            }
+            if ($kaoriLimit !== null) {
+                $this->logger->debug('client kaori.updated rejected limit=' . $kaoriLimit . ' cid=' . $cid . ' (' . __LINE__ . ')'); /* daemonKaoriLimitLog: kaori.updated is restricted to clients that handshook on the local '/' path (the kaori-queue command; browser clients use /ws, the readonly feed /notify) and to one accepted broadcast per 5 seconds; a rejected request broadcasts nothing and is acknowledged with clients=0 and the limit kind */
+                $encKaori = $this->JSON_ENCODE(['event' => 'kaori.updated.sent', 'clients' => 0, 'limited' => $kaoriLimit]);
+                if (!is_string($encKaori)) {
+                    $this->logger->debug('client response encode failed event=kaori.updated.sent clients=0 (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
+                }
+                $this->wsSend($this->clients[$cid]['sock'], $encKaori, false);
+                return;
+            }
+            $this->lastKaoriAt = time();
+            $kaoriChat = $msg['chat_id'] ?? 0;
+            $count = $this->broadcastKaoriUpdated(is_int($kaoriChat) ? $kaoriChat : (is_string($kaoriChat) && preg_match('/^[0-9]+$/', $kaoriChat) && strlen($kaoriChat) <= 18 ? (int) $kaoriChat : 0));
+            $this->logger->debug('client kaori.updated accepted cid=' . $cid . ' clients=' . $count . ' (' . __LINE__ . ')'); /* daemonKaoriAcceptLog */
+            $encKaori = $this->JSON_ENCODE(['event' => 'kaori.updated.sent', 'clients' => $count]);
+            if (!is_string($encKaori)) {
+                $this->logger->debug('client response encode failed event=kaori.updated.sent clients=' . $count . ' (' . __LINE__ . ')'); /* daemonClientRespEncodeLog */
+            }
+            $this->wsSend($this->clients[$cid]['sock'], $encKaori, false);
+        }
         if (($msg['type'] ?? '') === 'cancel' && isset($msg['id'])) {
             $iv = $msg['id'];
             $cancelId = is_int($iv) ? $iv : (is_string($iv) && preg_match('/^[0-9]+$/', $iv) && strlen($iv) <= 18 ? (int) $iv : 0);
@@ -1925,7 +1973,7 @@ class Daemon extends Common
             $this->logger->debug('client cancel dropped reason=id_missing (' . __LINE__ . ')'); /* daemonClientCancelGuardLog: a cancel without an id was discarded with no trace and no response */
         }
         $clientType = $msg['type'] ?? null;
-        if ($clientType !== 'enqueue' && $clientType !== self::event_webui_reload && $clientType !== 'cancel') {
+        if ($clientType !== 'enqueue' && $clientType !== self::event_webui_reload && $clientType !== self::event_kaori_updated && $clientType !== 'cancel') {
             $this->logger->debug('client message unknown type dropped type=' . (is_string($clientType) ? substr($clientType, 0, 64) : gettype($clientType)) . ' (' . __LINE__ . ')'); /* daemonClientUnknownTypeLog: a client message whose type matched no handler was discarded with no trace */
         }
     }
