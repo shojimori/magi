@@ -6439,9 +6439,9 @@ function waitFxHtml(name){
 function wfxShow(){const el=document.getElementById('waitfx');if(!el)return;const n=waitFxPick();wfxLast=wfxCurrent;wfxCurrent=n;el.innerHTML=waitFxHtml(n);if(el.style.display==='none'){el.style.display='flex';const h=document.querySelector('.chathistory');if(h)h.scrollTop=h.scrollHeight;}try{clog('waitfx '+n);}catch(_){} /* jsWaitFxTrace */}
 function wfxRotate(){if(wfxCurrent)wfxShow();}
 function waitFxSync(waiting){const el=document.getElementById('waitfx');if(!el)return;
- if(waiting){if(el.style.display==='none'||!wfxCurrent||(wfxFixed!=='random'&&wfxCurrent!==wfxFixed))wfxShow();if(wfxFixed==='random'){if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);}else if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}
+ if(waiting){if(el.style.display==='none'||!wfxCurrent||(wfxFixed!=='random'&&wfxCurrent!==wfxFixed))wfxShow();if(wfxFixed==='random'){if(!wfxTimer)wfxTimer=setInterval(wfxRotate,15000);}else if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}
  else{if(el.style.display!=='none'){el.style.display='none';el.innerHTML='';}if(wfxCurrent){wfxLast=wfxCurrent;wfxCurrent='';}if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}}
-function wfxApplySetting(v){wfxFixed=(typeof v==='string'&&(v==='random'||WFX_NAMES.indexOf(v)>=0))?v:'random';wfxPickerSync();const el=document.getElementById('waitfx');if(!el||el.style.display==='none')return;if(wfxFixed!=='random'){if(wfxCurrent!==wfxFixed)wfxShow();if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}else if(!wfxTimer)wfxTimer=setInterval(wfxRotate,10000);} /* waitFxSetting */
+function wfxApplySetting(v){wfxFixed=(typeof v==='string'&&(v==='random'||WFX_NAMES.indexOf(v)>=0))?v:'random';wfxPickerSync();const el=document.getElementById('waitfx');if(!el||el.style.display==='none')return;if(wfxFixed!=='random'){if(wfxCurrent!==wfxFixed)wfxShow();if(wfxTimer){clearInterval(wfxTimer);wfxTimer=null;}}else if(!wfxTimer)wfxTimer=setInterval(wfxRotate,15000);} /* waitFxSetting */
 /* waitFxPicker: animated preview picker in display settings. The hidden
    select keeps holding the value, so snapshot/load/save/revert are unchanged;
    the picker mirrors it and writes back on click (preview applies at once). */
