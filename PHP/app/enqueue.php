@@ -33,9 +33,10 @@ class Enqueue extends Common
     /* enqueueFleetModels: the set of models a --model value may name is
        read mechanically from the workers' own codex-home config.toml
        files, so the CLI never accepts a model no worker runs (a task
-       pinned to such a model would wait in the queue forever). A short
-       group name (astra / sol / luna) resolves when exactly one fleet
-       model carries it as its suffix. */
+       pinned to such a model would wait in the queue forever). Only an
+       exact match with an official fleet model name is accepted (Mori
+       2026-12-15): short group names, suffixes, partial matches and
+       case variants are never resolved. */
     public function fleetModels()
     {
         $found = [];
@@ -55,19 +56,13 @@ class Enqueue extends Common
         return array_keys($found);
     }
 
+    /* enqueueModelExactMatch: the stored model_req is compared against
+       each worker's effective model with strict equality on both the
+       enqueue and daemon sides, so the value accepted here must already
+       be the full official model name exactly as written in config.toml. */
     public function resolveModel($value)
     {
-        $fleet = $this->fleetModels();
-        if (in_array($value, $fleet, true)) {
-            return $value;
-        }
-        $cands = [];
-        foreach ($fleet as $fm) {
-            if (strlen($fm) > strlen($value) + 1 && substr($fm, -strlen('-' . $value)) === '-' . $value) {
-                $cands[] = $fm;
-            }
-        }
-        return count($cands) === 1 ? $cands[0] : null;
+        return in_array($value, $this->fleetModels(), true) ? $value : null;
     }
 
     public function main($argv)
