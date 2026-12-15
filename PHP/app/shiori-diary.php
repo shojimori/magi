@@ -14,6 +14,11 @@
 // 知識Wikiの文脈は日記には付けない（日記は栞自身の振り返りであり、
 // ペルソナ＋活動材料＋依頼だけで書かせる）。
 //
+// モデルの固定: 日記は WebUI 設定「栞のモデル」（persona_model）を一切
+// 参照しない。日記類は全てローカルで書かせるという Mori の確定事項
+// （2026-12-15）により、本スクリプトは常時ローカル（mode='closed'）で
+// 固定する。設定が Codex になっていても日記の経路は変わらない。
+//
 // 使い方:
 // shiori-diary.php write --material <材料ファイル> [--date YYYY-MM-DD] [--dry-run]
 // --dry-run: タスクを投入せず、組み立てた依頼文を JSON で出力する（検証用）。
@@ -25,6 +30,10 @@ declare(strict_types=1);
 require_once dirname(__DIR__). '/paths.php';
 
 const DIARY_WAIT_SECONDS = 600;
+
+// 日記の処理経路は常時ローカル（closed）。この定数は固定をコード上で
+// 明示するためのもので、設定ファイルは読まない。
+const DIARY_ROUTE = 'local';
 
 // 日記の任意要素パレット。核の要素（その日の出来事・仕事の記録）は従来の
 // 依頼文そのものが担い、ここには入れない。毎晩、ここから日付で決定的に
@@ -227,7 +236,8 @@ return $j;
 return null;
 }
 
-// closed タスクを daemon 経由で投入する。
+// closed タスクを daemon 経由で投入する。モードは 'closed' で固定し、
+// WebUI 設定による切り替えの対象にしない（日記は常時ローカル）。
 // 戻り値: ['stage'=>'enqueued','id'=>N] / ['stage'=>'not_sent'] / ['stage'=>'sent_unconfirmed']
 function diary_enqueue_closed(string $prompt): array
 {
@@ -340,6 +350,7 @@ if ($dryRun) {
 echo json_encode([
 'ok' => true,
 'dry_run' => true,
+'route' => DIARY_ROUTE,
 'date' => $dt->format('Y-m-d'),
 'palette' => array_map(function ($el) { return $el['key']; }, $palette),
 'prompt' => $prompt,
