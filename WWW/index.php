@@ -2000,9 +2000,9 @@ if($api!==null){
         $state=!$up?'down':(isset($busy[$name])?'running':'idle');
         $workers[]=['name'=>$name,'no'=>$i,'port'=>$port,'state'=>$state,'task_id'=>is_operator()?($busy[$name]['id']??null):null,'viewpoint'=>$busy[$name]['viewpoint']??null];
       }
-      $lfp=@fsockopen(MAGI_LOCAL_WORKER_HOST,MAGI_LOCAL_WORKER_PORT,$len2,$les2,0.3);
-      $lup=$lfp!==false; if($lfp) fclose($lfp);
-      $workers[]=['name'=>'local','no'=>null,'kind'=>'local','port'=>MAGI_LOCAL_WORKER_PORT,'state'=>!$lup?'down':(isset($busy['local'])?'running':'idle'),'task_id'=>is_operator()?($busy['local']['id']??null):null,'viewpoint'=>null]; /* statusLocalWorker: the closed local worker is probed the same way as the Codex workers */
+      $lup=false; foreach([[MAGI_LOCAL_WORKER_HOST,MAGI_LOCAL_WORKER_PORT],[MAGI_LOCAL_WORKER2_HOST,MAGI_LOCAL_WORKER2_PORT]] as $lep){ $lfp=@fsockopen($lep[0],$lep[1],$len2,$les2,0.3); if($lfp){ $lup=true; fclose($lfp); } }
+      $lbusy=$busy['local']??$busy['local2']??null;
+      $workers[]=['name'=>'local','no'=>null,'kind'=>'local','port'=>MAGI_LOCAL_WORKER_PORT,'state'=>!$lup?'down':($lbusy!==null?'running':'idle'),'task_id'=>is_operator()?($lbusy['id']??null):null,'viewpoint'=>null]; /* statusLocalWorkerAggregate: the local indicator stays a single dot fed by both closed slots (local/local2) — up when at least one slot answers its probe, running when either slot holds a task; per-slot detail lives in the task record's worker column, not in this display */
       $stset=chat_settings(); json_out(['rate'=>$rate,'counts'=>$counts,'running'=>$running,'workers'=>$workers,'spa_version'=>(magi_spa_version() ?? '') /* statusRunningCastSafe */,'claude'=>$claude,'mode'=>$stset['mode'],'input_send_mode'=>$stset['input_send_mode']]);
     }
     if($api==='tasks'){ if(!is_operator()) json_out(['error'=>'タスク一覧は運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */;
