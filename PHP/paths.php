@@ -14,6 +14,9 @@ define('MAGI_WWW_DIR', MAGI_ROOT . '/WWW');
 define('MAGI_REMOTION_DIR', MAGI_ROOT . '/remotion');
 define('MAGI_TTS_LIB', MAGI_ROOT . '/tts/lib');
 define('MAGI_WIKI_DIR', MAGI_ROOT . '/wiki');
+// ペルソナ定義専用の置き場。知識Wikiとは混ぜない（知識として検索・添付する
+// 対象にしない）。ペルソナは振る舞いの層であり、権限の根拠にはならない。
+define('MAGI_PERSONA_WIKI_DIR', MAGI_ROOT . '/persona-wiki');
 
 // データ・設定（工程5: /var/magi・/etc/magi）
 define('MAGI_QUEUE_DB', '/var/magi/db/queue/queue.sqlite3');
