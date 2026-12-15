@@ -20,7 +20,7 @@ $TTS_LIB = MAGI_TTS_LIB;
 require_once MAGI_PHP_DIR . '/magi-movie-lib.php';
 require_once MAGI_PHP_DIR . '/magi-scheduler-lib.php';
 
-session_set_cookie_params(['lifetime'=>0,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Lax']);
+session_set_cookie_params(['lifetime'=>86400,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Lax']); /* sessionCookieLifetime24h: persistent auth cookie, absolute 24h from issue; login regenerates the session ID so the 24h window starts at login; PHP does not resend the session cookie on later requests, so the expiry is not sliding */
 session_start();
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
