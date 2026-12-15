@@ -1,0 +1,14 @@
+[Unit]
+Description=MAGI MCP dedicated API (daemon side, Phase 1A: read-only public set)
+After=network.target
+
+[Service]
+Type=simple
+User=muse
+Environment=PHP_CLI_SERVER_WORKERS=4
+ExecStart=/usr/bin/php -S 172.17.0.1:4521 -t /usr/local/Auto/magi/PHP/app /usr/local/Auto/magi/PHP/app/mcp-api.php
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
