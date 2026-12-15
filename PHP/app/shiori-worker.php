@@ -62,6 +62,14 @@
 // （shiori-diary.php）は本規定の対象外（生成失敗時は状態ファイルへ記録
 // する既存の仕組みがあるため）。
 //
+// 会話の継続性（2026-12-15、Moriの感想「自然さが無くてぎこちない」を受けて）:
+// ワーカー（LLM）は文脈を引き継がないため、単発応答の経路では、同じ
+// プロジェクトの直近の往復（最大 SHIORI_HISTORY_TURNS 件、完了済みの
+// もの）を原文のまま「これまでの会話」としてプロンプトに含める。要約は
+// しない（言い回しや流れそのものが文脈になるため）。文脈上限（ローカル
+// LLM 8192トークン）を守るため、1発言と全体に文字数上限を設け、古い
+// 往復から落とす。審議モードは対象外（独自に材料を渡すため）。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -81,6 +89,9 @@ const SHIORI_WAIT_SECONDS = 600;   // 1回の run でタスク完了を待つ上
 const SHIORI_RESULT_CAP = 10000;
 const SHIORI_ENQUEUE_MAX_ATTEMPTS = 10;
 const SHIORI_DELIB_RUN_BUDGET_SECONDS = 1200; // 審議モードで1回の run が進行に使う上限（超過時は次のサブタスクを投入済みにして継続待ちを返す）
+const SHIORI_HISTORY_TURNS = 3;        // 会話文脈に含める直近の往復数
+const SHIORI_HISTORY_SIDE_CHARS = 400; // 会話文脈の1発言あたりの上限（文字）
+const SHIORI_HISTORY_TOTAL_CHARS = 2000; // 会話文脈全体の上限（文字）
 
 function shiori_now_str(): string
 {
@@ -607,8 +618,61 @@ function shiori_load_persona(): array
     }
 }
 
+// 同じプロジェクトの直近の往復を、会話の文脈として原文のまま取り出す。
+// 対象は完了済み（state='done'）で返事のあるチャット行のみ。新しい順に
+// 最大 SHIORI_HISTORY_TURNS 件を取り、時系列に並べ替えて返す。各発言は
+// SHIORI_HISTORY_SIDE_CHARS 文字、全体は SHIORI_HISTORY_TOTAL_CHARS
+// 文字を上限とし、超過分は古い往復から落とす。要約はしない。
+// 読み取りに失敗した場合は文脈なしで続行する（文脈の取得失敗で指示を
+// 失敗にしない）。戻り値: [文脈ブロック（無ければ空文字）, 含めた往復数]
+function shiori_conversation_context(PDO $db, int $chatId): array
+{
+    try {
+        $st = $db->prepare("SELECT project_id FROM chat WHERE id=?");
+        $st->execute([$chatId]);
+        $projectId = $st->fetchColumn();
+        $st->closeCursor();
+        if ($projectId === false || $projectId === null) {
+            return ['', 0];
+        }
+        $st = $db->prepare("SELECT message, answer FROM chat WHERE project_id=? AND id<? AND state='done' AND answer IS NOT NULL AND answer<>'' ORDER BY id DESC LIMIT " . SHIORI_HISTORY_TURNS);
+        $st->execute([(int) $projectId, $chatId]);
+        $rows = array_reverse($st->fetchAll(PDO::FETCH_ASSOC));
+        $st->closeCursor();
+        $turns = [];
+        foreach ($rows as $r) {
+            $turns[] = [
+                mb_substr(trim((string) $r['message']), 0, SHIORI_HISTORY_SIDE_CHARS),
+                mb_substr(trim((string) $r['answer']), 0, SHIORI_HISTORY_SIDE_CHARS),
+            ];
+        }
+        $render = static function (array $ts): string {
+            $lines = [];
+            foreach ($ts as [$m, $a]) {
+                $lines[] = '相手: ' . $m;
+                $lines[] = '栞: ' . $a;
+            }
+            return implode("\n", $lines);
+        };
+        $block = $render($turns);
+        while (count($turns) > 1 && mb_strlen($block) > SHIORI_HISTORY_TOTAL_CHARS) {
+            array_shift($turns);
+            $block = $render($turns);
+        }
+        if (mb_strlen($block) > SHIORI_HISTORY_TOTAL_CHARS) {
+            $block = mb_substr($block, -SHIORI_HISTORY_TOTAL_CHARS);
+        }
+        return [$block, count($turns)];
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori history stage=read class=' . get_class($e) . "\n");
+        return ['', 0];
+    }
+}
+
 // プロンプトを組み立てる: [ペルソナ（ペルソナWikiから固定文）]＋
-// [共有知識（Wiki）の文脈]＋[指示]。
+// [共有知識（Wiki）の文脈]＋[指示（これまでの会話＋今回の発言）]。
+// 会話の文脈（$history）があれば、指示の前に「これまでの会話」として
+// 置き、今回の発言と分けて示す。無ければ従来どおり指示のみ。
 // 知識の文脈は知識Wiki（MAGI_WIKI_DIR）からのみ作る。読み取り専用・
 // 上限付き・決定的な簡易抽出: 索引の抜粋と、指示文の語と一致したページ
 // （最大2件）の抜粋を添付する。ペルソナWiki（MAGI_PERSONA_WIKI_DIR）は
@@ -617,7 +681,7 @@ function shiori_load_persona(): array
 // Wiki が読めない場合は文脈なしで続行する（知識の取得失敗で指示を失敗に
 // しない）。戻り値: [プロンプト全体, 添付したWikiファイル名の配列,
 // ペルソナの版ハッシュ（読めない場合はnull）]
-function shiori_build_prompt(string $body): array
+function shiori_build_prompt(string $body, string $history = ''): array
 {
     [$persona, $personaVersion] = shiori_load_persona();
     $used = [];
@@ -682,8 +746,11 @@ function shiori_build_prompt(string $body): array
         $used = [];
     }
     $prompt = $body;
+    if ($history !== '') {
+        $prompt = "【これまでの会話】\n" . $history . "\n\n【今回の発言】\n" . $body;
+    }
     if ($block !== '') {
-        $prompt = "【共有知識（Wiki）】\n" . $block . "\n【指示】\n" . $body;
+        $prompt = "【共有知識（Wiki）】\n" . $block . "\n【指示】\n" . $prompt;
     }
     if ($persona !== '') {
         $prompt = "【ペルソナ】\n" . $persona . "\n\n" . $prompt;
@@ -1163,7 +1230,8 @@ function shiori_cmd_run(): int
         return shiori_run_deliberation($db, $row, $actor);
     }
     if (empty($row['task_id'])) {
-        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body']);
+        [$historyBlock, $historyTurns] = shiori_conversation_context($db, (int) $row['chat_id']);
+        [$prompt, $knowledgeFiles, $personaVersion] = shiori_build_prompt((string) $row['body'], $historyBlock);
         // 経路の決定（実験的導入）: 設定「栞のモデル」が 'codex' の場合のみ、
         // 会話の単発応答を open タスクとして Codex ワーカーへ回す。既定は
         // ローカル（closed）。クレジット安全停止中は Codex 経路を使わず
@@ -1211,7 +1279,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex']);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
