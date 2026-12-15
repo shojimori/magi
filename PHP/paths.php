@@ -25,6 +25,9 @@ define('MAGI_CONFIG_FILE', '/etc/magi/webui-config.json');
 define('MAGI_CLIENT_SECRET', '/etc/magi/client-secret');
 define('MAGI_RATE_LIMIT_CONFIG', '/etc/magi/rate-limit-config.json');
 define('MAGI_RATE_LIMIT_STATE', '/var/magi/state/rate-limit-state.json');
+// 香里ヘルスチェック監視役（第一段階: 監視と通知のみ）の状態と追記型ログ。
+define('MAGI_KAORI_HEALTH_STATE', '/var/magi/state/kaori-health.json');
+define('MAGI_KAORI_HEALTH_LOG', '/var/magi/state/kaori-health-log.jsonl');
 define('MAGI_STATE_DIR', '/var/magi/state/webui');
 define('MAGI_WEBUI_DB', '/var/magi/db/webui/webui.sqlite3');
 define('MAGI_ASSETS_DIR', MAGI_STATE_DIR . '/assets');

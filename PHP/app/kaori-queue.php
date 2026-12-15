@@ -18,6 +18,7 @@
 //                         executed の場合は stdin: {"result":"..."}、他は {"reason":"..."}
 //     reflect-retry       --instruction ID            結果登録済み・未反映分の反映のみ再試行
 //     status                                          件数と停止状態
+//     health-status                                   香里ヘルスチェックの現在状態（状態ファイルの読み取り専用）
 //     approval-verify     --approval APID --instruction ID --op-type T --target X --content-hash H
 //     approval-consume    --approval APID --instruction ID --execution EID --generation G
 //                         --op-type T --target X --content-hash H
@@ -39,8 +40,8 @@ const KAORI_LEASE_SEC = 300;          // 実行権の有効期間（5分・更�
 const KAORI_START_DEADLINE_SEC = 86400; // 着手期限の初期値（通常指示24時間）
 const KAORI_APPROVAL_TTL_SEC = 300;   // 重要操作の承認有効期限（初期値5分・一回限り）
 const KAORI_RESULT_CAP = 100000;
-const KAORI_LINK_VERBS = ['poll', 'claim', 'heartbeat', 'complete', 'fail', 'mark-unknown', 'resolve-unknown', 'reflect-retry', 'status', 'approval-verify', 'approval-consume'];
-const KAORI_ALL_VERBS = ['poll', 'claim', 'heartbeat', 'complete', 'fail', 'mark-unknown', 'resolve-unknown', 'reflect-retry', 'status', 'approval-verify', 'stop', 'resume', 'cancel', 'approval-issue', 'approval-consume'];
+const KAORI_LINK_VERBS = ['poll', 'claim', 'heartbeat', 'complete', 'fail', 'mark-unknown', 'resolve-unknown', 'reflect-retry', 'status', 'health-status', 'approval-verify', 'approval-consume'];
+const KAORI_ALL_VERBS = ['poll', 'claim', 'heartbeat', 'complete', 'fail', 'mark-unknown', 'resolve-unknown', 'reflect-retry', 'status', 'health-status', 'approval-verify', 'stop', 'resume', 'cancel', 'approval-issue', 'approval-consume'];
 
 function kaori_db_path(): string
 {
@@ -383,6 +384,28 @@ function kaori_main(array $argv): void
             $counts = $st->fetchAll(PDO::FETCH_ASSOC);
             $st->closeCursor();
             kaori_out(['ok' => true, 'stopped' => kaori_stopped($db), 'counts' => $counts, 'server_epoch' => $now]);
+            break;
+        }
+        case 'health-status': {
+            // 香里ヘルスチェック監視役（kaori-health.php）が書く状態ファイルの
+            // 読み取り専用ビュー。香里側の同期（kaori-poll-sync）が健康状態と
+            // 未報告アラートを取り込むために使う。ファイルが無い・壊れている
+            // 場合は available=false を返し、監視側の不在を健康と誤認させない。
+            $path = getenv('KAORI_HEALTH_STATE_FILE');
+            if (!is_string($path) || $path === '') {
+                $path = MAGI_KAORI_HEALTH_STATE;
+            }
+            $health = null;
+            if (!is_link($path)) {
+                $raw = @file_get_contents($path);
+                if ($raw !== false && trim($raw) !== '') {
+                    $j = json_decode($raw, true);
+                    if (is_array($j) && in_array($j['state'] ?? '', ['ready', 'unknown', 'unavailable', 'recovering'], true)) {
+                        $health = $j;
+                    }
+                }
+            }
+            kaori_out(['ok' => true, 'available' => $health !== null, 'health' => $health, 'server_epoch' => $now]);
             break;
         }
         case 'claim': {
