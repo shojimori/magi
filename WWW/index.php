@@ -137,6 +137,29 @@ function wdb(): PDO { global $WEBUI_DB,$WEBUI_DATA; if(is_link($WEBUI_DATA)||is_
   $trSt=$p->prepare("SELECT 1 FROM projects WHERE kind='translate'"); $trSt->execute(); $trExists=$trSt->fetchColumn(); $trSt->closeCursor(); /* translateExistsCursorFix: the preset existence check must release its cursor explicitly, not rely on the anonymous query() statement being destroyed */
   if(!$trExists)
     $p->exec("INSERT OR IGNORE INTO projects(name,created_at,pinned,kind) VALUES('翻訳',datetime('now','+9 hours'),1,'translate')");
+  // Kaori instruction channel (MAGI decision 2026-12-15): the queue tables
+  // live in this DB but every state transition goes through the dedicated
+  // kaori-queue command; the audit table is append-only by trigger.
+  // Keep these definitions identical to PHP/app/kaori-queue.php.
+  $p->exec("CREATE TABLE IF NOT EXISTS kaori_instructions(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER NOT NULL UNIQUE,accept_key TEXT NOT NULL UNIQUE,username TEXT NOT NULL,body TEXT NOT NULL,body_hash TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'received',generation INTEGER NOT NULL DEFAULT 0,execution_id TEXT,lease_until INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,result TEXT,error_text TEXT,reflect_state TEXT NOT NULL DEFAULT 'pending',reflect_error TEXT,created_epoch INTEGER NOT NULL,start_deadline_epoch INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)");
+  $p->exec("CREATE TABLE IF NOT EXISTS kaori_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,instruction_id INTEGER,operation_id TEXT,execution_id TEXT,approval_id TEXT,actor TEXT NOT NULL,event TEXT NOT NULL,detail TEXT,created_at TEXT NOT NULL)");
+  $p->exec("CREATE TRIGGER IF NOT EXISTS kaori_audit_no_update BEFORE UPDATE ON kaori_audit BEGIN SELECT RAISE(ABORT,'kaori_audit is append-only'); END");
+  $p->exec("CREATE TRIGGER IF NOT EXISTS kaori_audit_no_delete BEFORE DELETE ON kaori_audit BEGIN SELECT RAISE(ABORT,'kaori_audit is append-only'); END");
+  $p->exec("CREATE TABLE IF NOT EXISTS kaori_approvals(id TEXT PRIMARY KEY,instruction_id INTEGER NOT NULL,op_type TEXT NOT NULL,target TEXT NOT NULL,content_hash TEXT NOT NULL,issued_by TEXT NOT NULL,issued_epoch INTEGER NOT NULL,expires_epoch INTEGER NOT NULL,consumed_epoch INTEGER,revoked INTEGER NOT NULL DEFAULT 0)");
+  $p->exec("CREATE TABLE IF NOT EXISTS kaori_meta(key TEXT PRIMARY KEY,value TEXT)");
+  // Preset project: Mori-only instruction channel to Kaori, always present
+  // for the operator and invisible to every other account (projects_state).
+  $kdSt=$p->prepare("SELECT id FROM projects WHERE kind='kaori' ORDER BY id LIMIT 100"); $kdSt->execute(); $kd=$kdSt->fetchAll(PDO::FETCH_COLUMN); $kdSt->closeCursor(); /* kaoriDedupeCursorFix: same explicit cursor release as the translate dedupe */
+  $kd=array_values(array_filter(array_map(fn($v)=>inum($v,-1),$kd),fn($v)=>$v>0));
+  if(count($kd)>1){ $keep=$kd[0];
+    foreach(array_slice($kd,1) as $dup){ if($dup===$keep) continue;
+      $p->prepare("UPDATE chat SET project_id=? WHERE project_id=?")->execute([$keep,$dup]);
+      $p->prepare("DELETE FROM projects WHERE id=?")->execute([$dup]);
+      $p->prepare("DELETE FROM app_state WHERE key='current_project_id' AND value=?")->execute([sstr($dup) /* stringIdStrict */]); } }
+  try{ $p->exec("CREATE UNIQUE INDEX IF NOT EXISTS projects_kaori_unique ON projects(kind) WHERE kind='kaori'"); }catch(Throwable $e){ error_log('magi kaori index error class='.get_class($e)); } /* phpSilentCatchLog */
+  $kaSt=$p->prepare("SELECT 1 FROM projects WHERE kind='kaori'"); $kaSt->execute(); $kaExists=$kaSt->fetchColumn(); $kaSt->closeCursor(); /* kaoriExistsCursorFix */
+  if(!$kaExists)
+    $p->exec("INSERT OR IGNORE INTO projects(name,created_at,pinned,kind) VALUES('香里',datetime('now','+9 hours'),1,'kaori')");
   // Temporary (project-less) chats belong to their author account only;
   // pre-existing rows go to the configured account.
   $chatOwner=sstr(cfg()['username']??'magi'); if($chatOwner==='') $chatOwner='magi';
@@ -159,9 +182,9 @@ function is_operator(): bool { $u=session_user();
 // so one account could flood the queue and burn credits. 30 in-flight
 // chats is far above normal parallel use (9 workers).
 function shared_settings_forbidden(int $pid): bool {
-  return !is_operator() && ($pid===0 || project_kind(wdb(),$pid)==='translate'); }
+  return !is_operator() && ($pid===0 || project_is_preset_kind(project_kind(wdb(),$pid))); }
 function pending_chat_limit_reached(): bool {
-  try{ $st=wdb()->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating')");
+  try{ $st=wdb()->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating') AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE kind='kaori')) /* kaoriPendingCapExempt: Kaori instructions wait on Kaori, not on the workers, so they must not consume the worker pending caps */");
     $st->execute([session_user()]); $c=inum($st->fetchColumn()) /* countFetchStrict */; $st->closeCursor();
     return $c>=30; }catch(Throwable $e){ error_log('magi pending chat count error class='.get_class($e)); return false; } } /* phpSilentCatchLog */
 // Shared asset library disk bound: 20MB/file alone is unbounded in total.
@@ -180,8 +203,11 @@ function project_membership(PDO $db,int $id,?string $user=null): ?array {
   $st->execute([$id,$user]); $r=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); return $r?:null; }
 function project_kind(PDO $db,int $id): ?string { $st=$db->prepare("SELECT substr(kind,1,32) FROM projects WHERE id=?"); $st->execute([$id]); $k=$st->fetchColumn(); $st->closeCursor(); return $k===false?null:sstr($k); } /* projectKindBounded */
 // Usable = member (invited must accept first); preset translate is open to any signed-in account.
+function project_is_preset_kind(?string $k): bool { return $k==='translate'||$k==='kaori'; } /* kaoriPresetKind: both built-in presets share the change protections */
 function project_can_use(PDO $db,int $id,?string $user=null): bool {
-  if(project_kind($db,$id)==='translate') return ($user??session_user())!=='';
+  $u=$user??session_user();
+  if(project_kind($db,$id)==='kaori') return $u!=='' && $u===sstr(cfg()['username']??'magi'); /* kaoriOperatorOnly: the Kaori channel is Mori-only, enforced server-side (the client secret is never an identity) */
+  if(project_kind($db,$id)==='translate') return $u!=='';
   $m=project_membership($db,$id,$user); return $m!==null && $m['status']==='member'; }
 function require_project_access(?int $pid): void {
   // Explicit project_id/pid parameters must not bypass membership:
@@ -285,7 +311,7 @@ function external_token_for(string $username,string $service): ?string {
   $st->execute([$username,$service]);
   $enc=$st->fetchColumn(); $st->closeCursor(); /* externalTokenCursorFix: the token read must release its cursor explicitly before decryption */ return $enc===false?null:external_token_decrypt(sstr($enc)); /* externalTokenEncBounded */ }
 function projects_state(): array { $db=wdb(); $me=session_user();
-  $psSt=$db->prepare("SELECT /*projectsListLimit*/ id,substr(name,1,200) AS name,substr(created_at,1,32) AS created_at,pinned,substr(kind,1,32) AS kind FROM projects ORDER BY (kind='translate') DESC,pinned DESC,id LIMIT 500"); $psSt->execute(); $allRows=$psSt->fetchAll(PDO::FETCH_ASSOC); $psSt->closeCursor(); /* projectsStateListCursorFix: the projects list read must release its cursor explicitly like the other list reads */ /* projectsStateFieldsStrict: tampered name/kind/created_at must not return unbounded */
+  $psSt=$db->prepare("SELECT /*projectsListLimit*/ id,substr(name,1,200) AS name,substr(created_at,1,32) AS created_at,pinned,substr(kind,1,32) AS kind FROM projects ORDER BY (kind='translate') DESC,(kind='kaori') DESC,pinned DESC,id LIMIT 500"); $psSt->execute(); $allRows=$psSt->fetchAll(PDO::FETCH_ASSOC); $psSt->closeCursor(); /* projectsStateListCursorFix: the projects list read must release its cursor explicitly like the other list reads */ /* projectsStateFieldsStrict: tampered name/kind/created_at must not return unbounded */
   $allIds=[]; foreach($allRows as $r){ $aid=inum($r['id'],-1); if($aid>0) $allIds[$aid]=true; } /* projectsStateIdStrict */
   $membersBy=[];
   $pmSt=$db->prepare("SELECT /*projectsMembersLimit*/ project_id,substr(username,1,100) AS username,substr(role,1,32) AS role,substr(status,1,32) AS status,substr(invited_by,1,100) AS invited_by FROM project_members WHERE status IN ('member','invited') ORDER BY (role='owner') DESC,created_at,username LIMIT 20000"); $pmSt->execute(); $memberRows=$pmSt->fetchAll(PDO::FETCH_ASSOC); $pmSt->closeCursor(); /* projectsStateMembersCursorFix: the members list read must release its cursor explicitly like the other list reads */
@@ -295,6 +321,10 @@ function projects_state(): array { $db=wdb(); $me=session_user();
   foreach($allRows as $r){ $r['id']=inum($r['id'],-1); if($r['id']<=0) continue; $r['pinned']=max(0,inum($r['pinned']??0,0)); /* projectsStateIdStrict */ $r['name']=sstr($r['name']??''); $r['created_at']=sstr($r['created_at']??''); $r['kind']=sstr($r['kind']??''); $r['chats']=[]; $r['running']=0; /* projectsStateFieldsStrict */
     $r['members']=$membersBy[$r['id']]??[]; $r['my_role']=''; $r['my_status']='';
     foreach($r['members'] as $m) if($m['username']===$me){ $r['my_role']=$m['role']; $r['my_status']=$m['status']; }
+    $r['preset']=project_is_preset_kind($r['kind']); /* kaoriPresetFlag: clients key preset protections off this flag, never the kind name */
+    // kaoriHidden: the Kaori channel's existence, history and counts are
+    // Mori-only information; other accounts must not learn any of it.
+    if($r['kind']==='kaori' && !is_operator()) continue;
     if($r['kind']==='translate' && $r['my_status']===''){ $r['my_role']='member'; $r['my_status']='member'; }
     // translateMembersHidden: preset membership rows are not other accounts' business
     if($r['kind']==='translate' && !is_operator()) $r['members']=[];
@@ -769,7 +799,7 @@ function vibe_submit_chat(PDO $db,?int $pid,string $disp,string $prompt): int {
   if(pending_chat_limit_reached()) throw new RuntimeException('pending chat limit');
   $db->exec('BEGIN IMMEDIATE');
   try{
-    $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating')");
+    $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating') AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE kind='kaori')) /* kaoriPendingCapExempt: Kaori instructions wait on Kaori, not on the workers, so they must not consume the worker pending caps */");
     $st->execute([session_user()]); $pending=inum($st->fetchColumn()) /* countFetchStrict */; $st->closeCursor();
     if($pending>=30){ try{ $db->exec('ROLLBACK'); }catch(Throwable $rbE){ error_log('magi chat pending rollback error stage=vibe_submit class='.get_class($rbE)); throw $rbE; } /* chatPendingRollbackStageLog */ throw new RuntimeException('pending chat limit'); }
     $db->prepare("INSERT INTO chat(message,task_id,created_at,attachments,context,state,project_id,username) VALUES(?,NULL,datetime('now','+9 hours'),'[]',?,'pending',?,?)")
@@ -1625,7 +1655,7 @@ if($api!==null){
     if($api==='repos'){ if(!is_operator()) json_out(['error'=>'レポジトリ一覧は運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */; $db=wdb(); $byName=[];
       $rpSt=$db->prepare("SELECT /*reposProjLimit*/ id,substr(name,1,200) AS name,substr(kind,1,32) AS kind FROM projects LIMIT 500"); $rpSt->execute(); $rpRows=$rpSt->fetchAll(PDO::FETCH_ASSOC); $rpSt->closeCursor(); /* reposProjCursorFix: the project list read must release its cursor explicitly like the other list reads */
       foreach($rpRows as $pr){
-        if(sstr($pr['kind']??'')==='translate') continue;
+        if(project_is_preset_kind(sstr($pr['kind']??''))) continue;
         $prid=inum($pr['id'],-1); $prname=sstr($pr['name']??''); if($prid>0&&project_can_use($db,$prid)&&!isset($byName[$prname])) $byName[$prname]=$prid; } /* repoProjectIdStrict reposProjNameBounded */
       $cur=current_project_id(); $repos=[];
       foreach(repo_scan() as $r){ $pid=$byName[$r['name']]??($byName[$r['full_name']]??null);
@@ -1644,7 +1674,7 @@ if($api!==null){
         $st=$db->prepare("SELECT /*repoProjectCandLimit*/ id,substr(kind,1,32) AS kind FROM projects WHERE name=? ORDER BY id LIMIT 100"); /* reposProjNameBounded */ $st->execute([$cand]);
         $candRows=$st->fetchAll(PDO::FETCH_ASSOC); $st->closeCursor(); /* repoProjectCandCursorFix: the candidate read must release its cursor explicitly before the per-row access checks and project switch that follow */
         foreach($candRows as $pr){
-          if(sstr($pr['kind']??'')==='translate') continue; /* reposProjNameBounded */
+          if(project_is_preset_kind(sstr($pr['kind']??''))) continue; /* reposProjNameBounded */
           $prid=inum($pr['id'],-1); /* repoProjectIdStrict: tampered '1.9' must not switch to project 1 */
           if($prid>0&&project_can_use($db,$prid)){
             set_current_project($db,$prid);
@@ -1707,6 +1737,8 @@ if($api!==null){
       if($pid!==null && !project_can_use($db,$pid)) json_out(['error'=>'指定プロジェクトに参加していないため開始できません','error_code'=>'not_member'],403) /* phpProjectNotMemberReason */;
       if($pid!==null && project_kind($db,$pid)==='translate')
         json_out(['error'=>'翻訳チャンネルでは開始できません。プロジェクトを選んでください','error_code'=>'translate_channel'],400) /* phpTranslateCode */;
+      if($pid!==null && project_kind($db,$pid)==='kaori')
+        json_out(['error'=>'香里チャンネルでは開始できません。プロジェクトを選んでください','error_code'=>'kaori_channel'],400) /* phpKaoriChannelCode */;
       $danger=vibe_dangerous($prompt)?1:0;
       $db->prepare("INSERT INTO vibe_sessions(username,project_id,repo,prompt,mode,dangerous,stage,created_at,updated_at) VALUES(?,?,?,?,?,?,'plan',datetime('now','+9 hours'),datetime('now','+9 hours'))")
         ->execute([session_user(),$pid,$repo?$repo['full_name']:'',$prompt,$mode,$danger]);
@@ -1807,6 +1839,7 @@ if($api!==null){
         $pid=$pid===0?null:$pid; }
       if($row['action']==='ai'&&$pid!==null){
         if(project_kind($db,$pid)==='translate') json_out(['error'=>'翻訳チャンネルには設定できません','error_code'=>'translate_channel'],400) /* phpTranslateCode */;
+        if(project_kind($db,$pid)==='kaori') json_out(['error'=>'香里チャンネルには設定できません','error_code'=>'kaori_channel'],400) /* phpKaoriChannelCode */;
         if(!project_can_use($db,$pid)) json_out(['error'=>'スケジュール先プロジェクトに参加していません','error_code'=>'not_member'],403) /* phpProjectNotMemberReason */; }
       if($row['action']==='url') $pid=null;
       $id=inum($b['id']??0); $saved=null; $saveErr=null; $saveCode=400;
@@ -2063,8 +2096,17 @@ if($api!==null){
           $row['size']=max(0,inum($row['size']??0,0)); $row['mime']=mb_substr(sstr($row['mime']??''),0,100);
           $atts[]=$row; } }
       if(($msg===''&&!$atts)||mb_strlen($msg)>10000) json_out(['error'=>'メッセージが不正です','error_code'=>'validation'],400) /* phpValidationCode */;
-      if(rate_blocked()) json_out(['error'=>'安全停止中のためチャットを送信できません（クレジット残高不足または残量状態不明）','error_code'=>'safe_stop'],409) /* phpSafeStopCode */; /* rateSafeStopStrict */
-      if(pending_chat_limit_reached()) json_out(['error'=>'チャットを送信できません。実行中のチャットが多すぎます（上限30件）。完了を待ってから再送してください','error_code'=>'chat_rate_limit'],429) /* phpRateCode */;
+      // kaoriPresetPeek: resolve the target project before the worker-path
+      // gates. Instructions to Kaori consume no Codex credits, so the
+      // credit safe-stop and the worker pending cap must not block them;
+      // project access itself is re-checked after the regular resolution.
+      $kaoriTarget=false;
+      { $peekPid=null;
+        if(array_key_exists('project_id',$b)){ if($b['project_id']!==null){ $vp0=valid_project_id($b['project_id']); if($vp0!==null&&$vp0>0) $peekPid=$vp0; } }
+        else { $cur0=projects_state()['current_project_id']; if($cur0!==null) $peekPid=$cur0; }
+        if($peekPid!==null && project_kind(wdb(),$peekPid)==='kaori') $kaoriTarget=true; }
+      if(!$kaoriTarget && rate_blocked()) json_out(['error'=>'安全停止中のためチャットを送信できません（クレジット残高不足または残量状態不明）','error_code'=>'safe_stop'],409) /* phpSafeStopCode */; /* rateSafeStopStrict */
+      if(!$kaoriTarget && pending_chat_limit_reached()) json_out(['error'=>'チャットを送信できません。実行中のチャットが多すぎます（上限30件）。完了を待ってから再送してください','error_code'=>'chat_rate_limit'],429) /* phpRateCode */;
       $prompt=$msg; $inlineBudget=100000;
       foreach($atts as $a){
         $prompt.="\n\n[添付ファイル: ".$a['original_name']." (".$a['size']." bytes, ".$a['mime'].", 保存先 ".$UPLOAD_DIR."/".$a['stored_name'].")]";
@@ -2091,11 +2133,36 @@ if($api!==null){
           $pid=$pid===0?null:$pid; }
       } else $pid=projects_state()['current_project_id'];
       require_project_access($pid);
+      if($pid!==null && project_kind($db,$pid)==='kaori'){
+        // kaoriPresetSubmit: instructions to Kaori never reach the Codex
+        // workers or the orchestrator. The chat row, the queue row and the
+        // first audit row are written in one transaction (if the audit
+        // cannot be recorded, the instruction is not accepted at all);
+        // every later state transition belongs to the dedicated
+        // kaori-queue command. The instruction body is the message itself;
+        // attachment contents are data, never part of the instruction.
+        if(!is_operator()) json_out(['error'=>'指定プロジェクトへのアクセス権がありません','error_code'=>'not_member'],403) /* phpProjectNotMemberReason */;
+        $db->exec('BEGIN IMMEDIATE');
+        try{
+          $db->prepare("INSERT INTO chat(message,task_id,created_at,attachments,context,state,project_id,username,target_lang) VALUES(?,NULL,datetime('now','+9 hours'),?,?, 'pending',?,?,NULL)")
+            ->execute([$disp,json_encode(array_column($atts,'id'),JSON_INVALID_UTF8_SUBSTITUTE)?:'[]',$msg,$pid,session_user()]);
+          $kChatId=inum($db->lastInsertId()) /* lastInsertStrict */;
+          $kNow=time();
+          $db->prepare("INSERT INTO kaori_instructions(chat_id,accept_key,username,body,body_hash,state,reflect_state,created_epoch,start_deadline_epoch,created_at,updated_at) VALUES(?,?,?,?,?,'received','pending',?,?,datetime('now','+9 hours'),datetime('now','+9 hours'))")
+            ->execute([$kChatId,hash('sha256','kaori-accept:'.session_user().':'.$kChatId),session_user(),$msg,hash('sha256',$msg),$kNow,$kNow+86400]);
+          $kInsId=inum($db->lastInsertId()) /* lastInsertStrict */;
+          $db->prepare("INSERT INTO kaori_audit(instruction_id,operation_id,execution_id,approval_id,actor,event,detail,created_at) VALUES(?,?,NULL,NULL,?,'received',?,datetime('now','+9 hours'))")
+            ->execute([$kInsId,'op-'.$kInsId.'-1','webui:'.session_user(),json_encode(['chat_id'=>$kChatId],JSON_INVALID_UTF8_SUBSTITUTE)?:'{}']);
+          $db->exec('COMMIT');
+        }catch(Throwable $e){ try{ $db->exec('ROLLBACK'); }catch(Throwable $e2){ error_log('magi cleanup/rollback error class='.get_class($e2)); } /* phpRollbackLog */ throw $e; }
+        audit('kaori_instruction','instruction '.$kInsId.' chat '.$kChatId); /* kaoriAuditFactOnly: the ops audit records the fact and the ids, never the instruction text */
+        json_out(['ok'=>true,'chat_id'=>$kChatId]);
+      }
       $tl=sstr($b['target_lang']??''); if(!in_array($tl,['ja','ko','en'],true)) $tl='';
       if($tl!==''&&!($pid!==null&&project_kind($db,$pid)==='translate')) $tl=''; /* translateTargetLangGate: the output-language choice applies only inside the translate preset */
       $db->exec('BEGIN IMMEDIATE');
       try{
-        $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating')");
+        $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating') AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE kind='kaori')) /* kaoriPendingCapExempt: Kaori instructions wait on Kaori, not on the workers, so they must not consume the worker pending caps */");
         $st->execute([session_user()]); $pending=inum($st->fetchColumn()) /* countFetchStrict */; $st->closeCursor();
         if($pending>=30){ try{ $db->exec('ROLLBACK'); }catch(Throwable $rbE){ error_log('magi chat pending rollback error stage=chat_submit class='.get_class($rbE)); throw $rbE; } /* chatPendingRollbackStageLog */
           json_out(['error'=>'チャットを送信できません。実行中のチャットが多すぎます（上限30件）。完了を待ってから再送してください','error_code'=>'chat_rate_limit'],429) /* phpRateCode */; }
@@ -2550,7 +2617,7 @@ if($api!==null){
       $st=$db->prepare("SELECT substr(name,1,200) AS name,substr(kind,1,32) AS kind FROM projects WHERE id=?"); /* projectNameKindBounded */ $st->execute([$id]);
       $row=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); /* pinLockFix: same unfinished-SELECT lock hazard as project_copy */
       if(!$row) json_out(['error'=>'ピン留めするプロジェクトが見つかりません','error_code'=>'not_found'],404) /* phpNotFoundCode */;
-      $name=sstr($row['name']??''); if(sstr($row['kind']??'')==='translate') /* projectNameKindBounded */ json_out(['error'=>'プリセットは変更できません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
+      $name=sstr($row['name']??''); if(project_is_preset_kind(sstr($row['kind']??''))) /* projectNameKindBounded */ json_out(['error'=>'プリセットは変更できません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
       if(!is_operator()) json_out(['error'=>'プロジェクトのピン留めは運用アカウントのみ利用できます','error_code'=>'operator_only'],403) /* phpOperatorOnlyReason */;
       if(!project_can_use($db,$id)) json_out(['error'=>'ピン留め対象プロジェクトに参加していません','error_code'=>'not_member'],403) /* phpNotMemberCode */;
       $pinned=boolval_strict($b['pinned']??false,false)?1:0;
@@ -2564,7 +2631,7 @@ if($api!==null){
       $st=$db->prepare("SELECT substr(name,1,200) AS name,substr(kind,1,32) AS kind FROM projects WHERE id=?"); /* projectNameKindBounded */ $st->execute([$id]);
       $row=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); /* deleteLockFix: same unfinished-SELECT lock hazard as project_copy */
       if(!$row) json_out(['error'=>'削除するプロジェクトが見つかりません','error_code'=>'not_found'],404) /* phpNotFoundCode */;
-      $name=sstr($row['name']??''); if(sstr($row['kind']??'')==='translate') /* projectNameKindBounded */ json_out(['error'=>'プリセットは削除できません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
+      $name=sstr($row['name']??''); if(project_is_preset_kind(sstr($row['kind']??''))) /* projectNameKindBounded */ json_out(['error'=>'プリセットは削除できません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
       $myMem=project_membership($db,$id); if(!$myMem||$myMem['status']!=='member'||$myMem['role']!=='owner') json_out(['error'=>'プロジェクトを削除できるのはオーナーのみです','error_code'=>'owner_only'],403) /* phpOwnerCode */;
       // Refuse before deleting if the settings entry cannot be cleaned up.
       $settingsLock=settings_lock();
@@ -2598,7 +2665,7 @@ if($api!==null){
       $st=$db->prepare("SELECT substr(name,1,200) AS name,substr(kind,1,32) AS kind FROM projects WHERE id=?"); /* projectNameKindBounded */ $st->execute([$id]);
       $row=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); /* copyLockFix: an unfinished SELECT keeps a SHARED lock that blocks the post-commit audit/state writers (database is locked) */
       if(!$row) json_out(['error'=>'コピー元のプロジェクトが見つかりません','error_code'=>'not_found'],404) /* phpNotFoundCode */;
-      $name=sstr($row['name']??''); if(sstr($row['kind']??'')==='translate') /* projectNameKindBounded */ json_out(['error'=>'プリセットはコピーできません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
+      $name=sstr($row['name']??''); if(project_is_preset_kind(sstr($row['kind']??''))) /* projectNameKindBounded */ json_out(['error'=>'プリセットはコピーできません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
       if(!project_can_use($db,$id)) json_out(['error'=>'参加していないプロジェクトはコピーできません','error_code'=>'not_member'],403) /* phpNotMemberCode */;
       $cntSt=$db->prepare("SELECT COUNT(*) FROM projects"); $cntSt->execute(); $totalCount=inum($cntSt->fetchColumn()) /* countFetchStrict */; $cntSt->closeCursor(); /* copyCountCursorFix: the cap check must release its cursor explicitly, not rely on the anonymous query() statement being destroyed */
       if($totalCount>=200) json_out(['error'=>'プロジェクトをコピーできません。プロジェクト上限（200件）です','error_code'=>'cap_reached'],409) /* phpCapCode */;
@@ -2643,7 +2710,7 @@ if($api!==null){
       $st=$db->prepare("SELECT substr(name,1,200) AS name,substr(kind,1,32) AS kind FROM projects WHERE id=?"); /* projectNameKindBounded */ $st->execute([$id]);
       $row=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); /* renameLockFix: same unfinished-SELECT lock hazard as project_copy */
       if(!$row) json_out(['error'=>'名前を変更するプロジェクトが見つかりません','error_code'=>'not_found'],404) /* phpNotFoundCode */;
-      $oldName=sstr($row['name']??''); if(sstr($row['kind']??'')==='translate') /* projectNameKindBounded */ json_out(['error'=>'プリセットは名前を変更できません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
+      $oldName=sstr($row['name']??''); if(project_is_preset_kind(sstr($row['kind']??''))) /* projectNameKindBounded */ json_out(['error'=>'プリセットは名前を変更できません','error_code'=>'preset_protected'],400) /* phpPresetCode */;
       // Access control mirrors project_delete: owner only.
       $myMem=project_membership($db,$id); if(!$myMem||$myMem['status']!=='member'||$myMem['role']!=='owner') json_out(['error'=>'プロジェクト名を変更できるのはオーナーのみです','error_code'=>'owner_only'],403) /* phpOwnerCode */;
       $db->prepare("UPDATE projects SET name=? WHERE id=?")->execute([$name,$id]);
@@ -2655,7 +2722,7 @@ if($api!==null){
       if($id<=0) json_out(['error'=>'メンバー操作のプロジェクトIDが不正です','error_code'=>'invalid_id'],400) /* phpInvalidIdCode */;
       $st=$db->prepare("SELECT substr(name,1,200) AS name,substr(kind,1,32) AS kind FROM projects WHERE id=?"); /* projectNameKindBounded */ $st->execute([$id]);
       $row=$st->fetch(PDO::FETCH_ASSOC); $st->closeCursor(); if(!$row) json_out(['error'=>'メンバー操作のプロジェクトが見つかりません','error_code'=>'not_found'],404) /* phpNotFoundCode */;
-      if(sstr($row['kind']??'')==='translate') json_out(['error'=>'プリセットはメンバー管理できません','error_code'=>'preset_protected'],400) /* phpPresetCode */; /* projectNameKindBounded */
+      if(project_is_preset_kind(sstr($row['kind']??''))) json_out(['error'=>'プリセットはメンバー管理できません','error_code'=>'preset_protected'],400) /* phpPresetCode */; /* projectNameKindBounded */
       $my=project_membership($db,$id);
       if($api==='project_invite'){
         if(!$my||$my['status']!=='member') json_out(['error'=>'参加メンバーのみ招待できます','error_code'=>'not_member'],403) /* phpNotMemberCode */;
@@ -2982,7 +3049,7 @@ if($api!==null){
       $db=wdb();
       $db->exec('BEGIN IMMEDIATE');
       try{
-        $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating')");
+        $st=$db->prepare("SELECT COUNT(*) FROM chat WHERE username=? AND state IN ('pending','discussing','integrating') AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE kind='kaori')) /* kaoriPendingCapExempt: Kaori instructions wait on Kaori, not on the workers, so they must not consume the worker pending caps */");
         $st->execute([session_user()]); $pending=inum($st->fetchColumn()) /* countFetchStrict */; $st->closeCursor();
         if($pending>=30){ try{ $db->exec('ROLLBACK'); }catch(Throwable $rbE){ error_log('magi chat pending rollback error stage=inpaint_submit class='.get_class($rbE)); throw $rbE; } /* chatPendingRollbackStageLog */
           json_out(['error'=>'インペイント投入時の実行中チャットが多すぎます（上限30件）。完了を待ってから再送してください','error_code'=>'chat_rate_limit'],429) /* phpRateCode */; }
@@ -4863,6 +4930,7 @@ function connectWS(){
  ws.onmessage=ev=>{let j;try{if(!ev||typeof ev.data!=='string'){clog('ws frame type-non-string dropped'+errReason({error:'WebSocketフレームが文字列ではありません',error_code:'validation'}));reportDiagnostic({code:'WS_FRAME_INVALID',site:'WS_MESSAGE',stage:'FRAME_CHECK',reason:'NON_STRING_FRAME',siteId:'WS_PARSE_01'});return;} /* jsWsFrameReason */ /* jsWsDataGuard: binary/object frame must not coerce */j=JSON.parse(ev.data);}catch(e){clog('ws message parse parse-error'+errReason(e)+dataHead(ev&&ev.data));reportDiagnostic({code:'JSON_PARSE_FAILED',site:'WS_MESSAGE',stage:'PARSE_EVENT',reason:(e&&e.name==='SyntaxError')?'SYNTAX_ERROR':'UNKNOWN',siteId:'WS_PARSE_01',size:(ev&&typeof ev.data==='string')?ev.data.length:0,offset:diagOffsetFromError(e)});return;} /* jsWsParseReason: dropped frame must leave a reason */if(!j||typeof j!=='object'){clog('ws frame type-non-object dropped'+errReason({error:'WebSocketフレームがオブジェクトではありません',error_code:'validation'}));reportDiagnostic({code:'WS_FRAME_INVALID',site:'WS_MESSAGE',stage:'FRAME_CHECK',reason:'NON_OBJECT_FRAME',siteId:'WS_PARSE_01'});return;} /* jsWsFrameReason */
   if(j.event==='webui.reload'){clog('webui.reload '+(typeof j.spa_version==='string'?j.spa_version:'')); /* jsWsLogTypeSafe: object fields must not log [object Object] */requestReload();return;}
   if(typeof j.event==='string'&&j.event.indexOf('client_diag.')===0){diagOnEvent(j);return;} /* clientDiagDispatch: diag responses are consumed by the diag module only; never rendered as console lines */
+  if(j.event==='kaori.updated'){loadChat();loadProjects();return;} /* jsKaoriUpdated: a Kaori result was reflected; refresh the chat and the project list */
   if(checkSpaVersion(j.spa_version))return;
   if(j.event==='worker.state'){renderWorkers(j.workers||[]);
    const sig=(Array.isArray(j.workers)?j.workers:[]).filter(w=>w&&typeof w==='object'&&Number.isInteger(w.no)).map(w=>w.no+':'+(typeof w.state==='string'?w.state:'')+(typeof w.viewpoint==='string'&&w.viewpoint?'/'+w.viewpoint:'')).join(' '); /* jsWorkersSigTypeSafe: object fields must not poison change detection */
@@ -4994,14 +5062,14 @@ function renderProjects(j){const rows=Array.isArray(j&&j.projects)?j.projects.fi
  if(currentProjectId!==null&&!rows.some(r=>r.id===currentProjectId))currentProjectId=null;
  const el=document.getElementById('projectlist');if(!el){clog('project list render no-elem blocked'+errReason({error:'プロジェクト一覧欄がありません',error_code:'validation'}));return;} /* jsProjectMentionElemReason */
  const menu=document.querySelector('#sidebar .menu');const keepScroll=menu?menu.scrollTop:0;
- const projRow=r=>{const preset=r.kind==='translate';const pinned=r.pinned===1||r.pinned===true; /* jsPinnedStrict: 'false' string must not pin */
+ const projRow=r=>{const isTr=r.kind==='translate';const preset=isTr||r.preset===true;const pinned=r.pinned===1||r.pinned===true; /* jsPinnedStrict: 'false' string must not pin */ /* jsPresetFlag: preset protections key off the server-sent flag, so no other preset kind name ships to clients */
   const invited=r.my_status==='invited';
-  return '<div class="projrow"><button type="button" class="projfold" aria-label="履歴を開閉" onclick="toggleProjFold('+r.id+')">'+(projChatsOpen(r.id)?'▾':'▸')+'</button><button type="button" class="proj'+(r.id===currentProjectId?' sel':'')+'" title="'+(preset?'翻訳専用チャンネル':esc(typeof r.name==='string'?r.name:'')) /* jsProjFieldTypeSafe */ +'" onclick="'+(invited?'openMembers('+r.id+')':'selectProject('+r.id+')')+'">'+(preset?'🌐 ':'')+esc(typeof r.name==='string'?r.name:'')+ /* jsProjFieldTypeSafe */(invited?' <span class="invitebadge">招待中</span>':'')+(countBadge(r.running)?' <span class="runbadge">●'+countBadge(r.running)+'</span>':'')+'</button>'
+  return '<div class="projrow"><button type="button" class="projfold" aria-label="履歴を開閉" onclick="toggleProjFold('+r.id+')">'+(projChatsOpen(r.id)?'▾':'▸')+'</button><button type="button" class="proj'+(r.id===currentProjectId?' sel':'')+'" title="'+(isTr?'翻訳専用チャンネル':esc(typeof r.name==='string'?r.name:'')) /* jsProjFieldTypeSafe */ +'" onclick="'+(invited?'openMembers('+r.id+')':'selectProject('+r.id+')')+'">'+(isTr?'🌐 ':'')+esc(typeof r.name==='string'?r.name:'')+ /* jsProjFieldTypeSafe */(invited?' <span class="invitebadge">招待中</span>':'')+(countBadge(r.running)?' <span class="runbadge">●'+countBadge(r.running)+'</span>':'')+'</button>'
   +(preset?'':'<button type="button" class="projmember" title="メンバー（招待・退去）" aria-label="メンバー" onclick="openMembers('+r.id+')">👥</button>'+(invited?'':'<button type="button" class="projpin'+(pinned?' on':'')+'" title="'+(pinned?'優先表示を外す':'優先表示（ピン留め）')+'" aria-label="ピン留め" aria-pressed="'+(pinned?'true':'false')+'" onclick="pinProject('+r.id+','+(pinned?0:1)+')">'+(pinned?'★':'☆')+'</button>'+'<button type="button" class="projcopy" title="プロジェクトをコピー" aria-label="プロジェクトをコピー" onclick="copyProject('+r.id+')">⧉</button>'+(r.my_role==='owner'?'<button type="button" class="projrename" title="プロジェクト名を変更" aria-label="プロジェクト名を変更" onclick="renameProject('+r.id+')">✎</button>':'')+(r.my_role==='owner'?'<button type="button" class="projdel" title="プロジェクトを削除" aria-label="プロジェクトを削除" onclick="deleteProject('+r.id+')">×</button>':'')))
   +'</div>'+(invited?'':projChatsHtml(r.chats,r.id));};
- const presets=rows.filter(r=>r.kind==='translate'),pinned=rows.filter(r=>(r.pinned===1||r.pinned===true)&&r.kind!=='translate'),others=rows.filter(r=>!(r.pinned===1||r.pinned===true)&&r.kind!=='translate') /* jsPinnedStrict */;
+ const presets=rows.filter(r=>r.kind==='translate'||r.preset===true),pinned=rows.filter(r=>(r.pinned===1||r.pinned===true)&&!(r.kind==='translate'||r.preset===true)),others=rows.filter(r=>!(r.pinned===1||r.pinned===true)&&!(r.kind==='translate'||r.preset===true)) /* jsPinnedStrict jsPresetFlag */;
  const cm=document.getElementById('chatmsg');
- if(cm)cm.placeholder=presets.some(r=>r.id===currentProjectId)?'翻訳する文章を入力（日本語⇄英語、言語指定も可）':'';
+ if(cm)cm.placeholder=rows.some(r=>r.kind==='translate'&&r.id===currentProjectId)?'翻訳する文章を入力（日本語⇄英語、言語指定も可）':'';
  updateTransLang();
  el.innerHTML='<div class="projrow"><button type="button" class="projfold" aria-label="履歴を開閉" onclick="toggleProjFold(0)">'+(projChatsOpen(0)?'▾':'▸')+'</button><button type="button" class="proj'+(currentProjectId===null?' sel':'')+'" title="一時チャット" onclick="selectProject(0)"><span class="projicon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7V4.2"/><circle cx="12" cy="2.8" r="1.3" fill="currentColor" stroke="none"/><rect x="5" y="7" width="14" height="12" rx="2"/><path d="M5 12H2.8M21.2 12H19"/><path d="M2.8 10v4M21.2 10v4"/><circle cx="9.3" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.7" cy="12" r="1.15" fill="currentColor" stroke="none"/><rect x="8.5" y="15.1" width="7" height="2.7" rx="0.6"/><path d="M10.8 15.1v2.7M13.2 15.1v2.7"/></svg></span>一時チャット'+(countBadge(j.temporary_running)?' <span class="runbadge">●'+countBadge(j.temporary_running)+'</span>':'')+'</button></div>'
   +projChatsHtml(j.temporary_chats,0)
@@ -5073,7 +5141,7 @@ function closeScheduler(){schedSeq++;document.getElementById('scheduler').style.
 function schedWeekHtml(){const el=document.getElementById('sched_week');if(!el){clog('schedule week no-elem blocked'+errReason({error:'曜日欄がありません',error_code:'validation'}));return;} /* jsSchedElemGuardReason */if(el.dataset.done)return;el.dataset.done='1';
  el.innerHTML=['日','月','火','水','木','金','土'].map((d,i)=>'<label><input type="checkbox" class="sched_wd" value="'+i+'">'+d+'</label>').join('');}
 function schedFillProjects(){const el=document.getElementById('sched_project');if(!el){clog('schedule projects no-elem blocked'+errReason({error:'プロジェクト欄がありません',error_code:'validation'}));return;} /* jsSchedElemGuardReason */const cur=el.value;
- el.innerHTML='<option value="0">一時チャット</option>'+(Array.isArray(projectRows)?projectRows:[]).filter(r=>r&&typeof r==='object'&&Number.isInteger(r.id)&&r.kind!=='translate'&&r.my_status==='member').map(r=>'<option value="'+r.id+'">'+esc(typeof r.name==='string'?r.name:'')+'</option>').join(''); /* jsSchedProjElemSafe: null project must not crash scheduler */
+ el.innerHTML='<option value="0">一時チャット</option>'+(Array.isArray(projectRows)?projectRows:[]).filter(r=>r&&typeof r==='object'&&Number.isInteger(r.id)&&!(r.kind==='translate'||r.preset===true)&&r.my_status==='member').map(r=>'<option value="'+r.id+'">'+esc(typeof r.name==='string'?r.name:'')+'</option>').join(''); /* jsSchedProjElemSafe: null project must not crash scheduler */
  el.value=[...el.options].some(o=>o.value===cur)?cur:String(Number.isInteger(currentProjectId)&&currentProjectId>0?currentProjectId:0); /* jsProjectIdRespStrict */}
 function schedActionChange(){const url=document.getElementById('sched_action').value==='url';
  document.getElementById('sched_prompt_wrap').style.display=url?'none':'flex';
