@@ -74,6 +74,14 @@ define('MAGI_WORKERS_DIR', '/var/magi/workers');
 define('MAGI_LOCAL_WORKER_HOST', '127.0.0.1');
 define('MAGI_LOCAL_WORKER_PORT', 11436);
 
+// ローカルワーカー2台目（クローズド、PC0024 の Qwen4）の PC0007 側入口。
+// 1台目と同型の SSH トンネル（magi-local-tunnel2）で別ポートに受ける。
+// デーモンは local / local2 の2枠を同格の claim 対象として扱い、片方が
+// 落ちていればもう片方だけで継続する。WebUI のローカル表示は2枠の合算
+// （少なくとも1枠が生きていれば健全側）で出す（statusLocalWorkerAggregate）。
+define('MAGI_LOCAL_WORKER2_HOST', '127.0.0.1');
+define('MAGI_LOCAL_WORKER2_PORT', 11437);
+
 function magi_worker_dir(int $i): string
 {
     return MAGI_WORKERS_DIR . '/worker' . $i;

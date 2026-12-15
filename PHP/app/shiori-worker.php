@@ -114,9 +114,11 @@
 //        − 安全余白))
 // （試行値: 会話の上限1024トークン、生成予約1024、安全余白256）。
 // トークン数はローカルLLMのトークナイザで実測し、組み立て後の最終
-// プロンプトを再計測して、超過したまま送らない（知識→種→履歴の順に
+// プロンプトを再計測して、超過したまま送らない（種→履歴→知識の順に
 // 落とし、それでも収まらなければ送信せず回答不能（文脈超過）とする）。
-// 大原則とペルソナは予算のために削らない。会話履歴は、相手区分が変わった
+// 予算配分の優先順位は 原則 ＞ 知識 ＞ ペルソナ（Mori確定、2026-12-15）:
+// 大原則は決して削らず、ペルソナはローカル経路で承認済みの凝縮版を使う
+// ことで先に譲り、知識は最後まで守る。会話履歴は、相手区分が変わった
 // 場合に内部知識を含む過去の往復を持ち越さない（区分の再評価）。
 // 監査（task_enqueued）に knowledge_source / knowledge_tokens /
 // prompt_tokens / token_method / budget_k を残す。
@@ -770,6 +772,47 @@ function shiori_load_principles(): array
     }
 }
 
+// ペルソナの凝縮版（config/shiori-wiki/persona-condensed.md、香里の著述）を
+// 読む。予算配分の優先順位（原則 ＞ 知識 ＞ ペルソナ、Mori確定 2026-12-15）
+// により、ローカル経路ではペルソナが先に譲る。凝縮版は正本ペルソナの
+// 派生物であり、承認は本文ハッシュに紐付け、正本の版（$canonicalVersion＝
+// ペルソナWikiファイル全体のハッシュ）が承認時の記録と一致しなければ
+// 自動失効として使わない（正本ペルソナに戻る）。大原則（相手識別・秘匿・
+// 捏造禁止・段階ロック）はペルソナ文ではなく、プログラム側の強制と
+// principles.md の固定指示に置くもので、凝縮の対象ではない。
+// 戻り値: [凝縮文本文, 版ハッシュ（使わない場合はnull）]
+function shiori_load_persona_condensed(?string $canonicalVersion): array
+{
+    try {
+        $rules = shiori_derived_rules();
+        $entry = is_array($rules) ? ($rules['persona_condensed'] ?? null) : null;
+        if (!is_array($entry)) {
+            return ['', null];
+        }
+        $file = basename((string) ($entry['file'] ?? ''));
+        if ($file === '') {
+            return ['', null];
+        }
+        $content = @file_get_contents(MAGI_SHIORI_WIKI_SRC_DIR . '/' . $file);
+        if (!is_string($content) || trim($content) === '') {
+            return ['', null];
+        }
+        $hash = hash('sha256', $content);
+        $approved = (string) ($entry['approved_hash'] ?? '');
+        if ($approved === '' || !hash_equals($approved, $hash)) {
+            return ['', null]; // 承認失効（本文が変わった）
+        }
+        $sourceHash = (string) ($entry['source_hash'] ?? '');
+        if ($canonicalVersion === null || $sourceHash === '' || !hash_equals($sourceHash, $canonicalVersion)) {
+            return ['', null]; // 正本が変わったため自動失効
+        }
+        return [trim($content), $hash];
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'shiori persona-condensed stage=read class=' . get_class($e) . "\n");
+        return ['', null];
+    }
+}
+
 // 派生Wikiの規則（config/shiori-wiki/rules.json）。読めなければ null。
 function shiori_derived_rules(): ?array
 {
@@ -1206,16 +1249,31 @@ function shiori_topic_seed(): array
 // （ペルソナ＋大原則＋相手表示）と履歴・入力を実測し、下位知識の予算
 // K = max(0, min(会話上限, 8192 − 固定 − 入力 − 生成予約 − 安全余白))
 // の範囲で派生ページを規則順に選ぶ。組み立て後に最終プロンプトを再計測
-// し、上限（8192 − 安全余白）を超える場合は知識ページ→話題の種→履歴
-// （古い順）の順に落として組み直し、それでも収まらなければ
+// し、上限（8192 − 安全余白）を超える場合は話題の種→履歴（古い順）→
+// 知識ページの順に落として組み直し、それでも収まらなければ
 // meta.overflow=true を返して送信させない（呼び出し側が回答不能
-// （文脈超過）とする）。ペルソナと大原則は予算のために削らない。
+// （文脈超過）とする）。
+// 予算配分の優先順位は 原則 ＞ 知識 ＞ ペルソナ（Mori確定、2026-12-15）:
+// 大原則は決して削らず、ペルソナはローカル経路では承認済みの凝縮版
+// （config/shiori-wiki/persona-condensed.md、正本ペルソナの版に紐付け、
+// 正本が変われば自動失効して正本に戻る）を使うことで先に譲り、知識は
+// 最後まで守る。Codex 経路では正本ペルソナのまま（文脈が大きいため）。
 // 戻り値: [プロンプト全体, 添付した知識ファイル名の配列, ペルソナの版
 // ハッシュ, メタ情報（knowledge_source / knowledge_tokens / prompt_tokens
 // / token_method / budget_k / overflow / principles）]
 function shiori_build_prompt(string $body, string $history = '', string $seedText = '', string $partnerClass = 'unknown', string $route = 'codex'): array
 {
 [$persona, $personaVersion] = shiori_load_persona();
+$personaEdition = 'canonical';
+if ($route === 'local') {
+    // 予算配分の優先順位（原則 ＞ 知識 ＞ ペルソナ）により、ローカル
+    // 経路ではペルソナの凝縮版（承認・版照合を通った場合のみ）を使う。
+    [$condensed, $condensedHash] = shiori_load_persona_condensed($personaVersion);
+    if ($condensed !== '') {
+        $persona = $condensed;
+        $personaEdition = 'condensed';
+    }
+}
 [$principles, $principlesVersion] = shiori_load_principles();
 $meta = [
 'knowledge_source' => 'none',
@@ -1225,17 +1283,18 @@ $meta = [
 'budget_k' => null,
 'overflow' => false,
 'principles' => $principlesVersion,
+'persona_edition' => $personaEdition,
 ];
 $used = [];
 
 // 固定セグメント（予算で削らない）: ペルソナ＋今の相手＋大原則。
 $fixedSeg = '';
-if ($persona!== '') {
-$fixedSeg.= "\n". $persona. "\n\n";
+if ($persona !== '') {
+    $fixedSeg .= "【ペルソナ】\n" . $persona . "\n\n";
 }
-$fixedSeg.= "\n". shiori_partner_label($partnerClass). "\n\n";
-if ($principles!== '') {
-$fixedSeg.= "\n". $principles. "\n\n";
+$fixedSeg .= "【今の相手】\n" . shiori_partner_label($partnerClass) . "\n\n";
+if ($principles !== '') {
+    $fixedSeg .= "【大原則】\n" . $principles . "\n\n";
 }
 
 // 知識セグメントの候補を決める。
@@ -1263,11 +1322,11 @@ return '';
 }
 // 話題の種は雑談の材料として渡す。一覧の読み上げや全件への言及を
 // しないよう、使い方を添えて文脈側に置く（指示そのものにはしない）。
-return "\n". $seed. "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。持ち出す時は、まず題名や、自分が気になった一言だけを出してください。詳しいことは、相手が『それなんの話？』などと尋ねた時だけ、『控え』の内容から少しずつ出してください。尋ねられていない詳細を先出ししないでください。）";
+return "【今日の話題の種】\n" . $seed . "\n（これは雑談の種として渡された公開情報です。会話の流れに合うものがあれば、そのうち1つだけを自然に持ち出してください。一覧を読み上げたり、すべてに触れたりしないでください。持ち出す時は、まず題名や、自分が気になった一言だけを出してください。詳しいことは、相手が『それなんの話？』などと尋ねた時だけ、『控え』の内容から少しずつ出してください。尋ねられていない詳細を先出ししないでください。）";
 };
 $instructionSeg = static function (string $hist) use ($body): string {
-if ($hist!== '') {
-return "\n". $hist. "\n\n\n". $body;
+if ($hist !== '') {
+    return "【これまでの会話】\n" . $hist . "\n\n【今回の発言】\n" . $body;
 }
 return $body;
 };
@@ -1277,10 +1336,10 @@ $s = '';
 foreach ($pages as $p) {
 $s.= "\n--- 派生Wiki/". $p['file']. " ---\n". $p['text']. "\n";
 }
-return "\n". $s;
+return "【共有知識（Wiki）】\n" . $s;
 }
-if ($block!== '') {
-return "\n". $block;
+if ($block !== '') {
+    return "【共有知識（Wiki）】\n" . $block;
 }
 return '';
 };
@@ -1295,10 +1354,10 @@ if ($sd!== '') {
 $parts[] = $sd;
 }
 $prompt = $instructionSeg($hist);
-if ($parts!== []) {
-$prompt = implode("\n", $parts). "\n\n". $prompt;
+if ($parts !== []) {
+    $prompt = implode("\n", $parts) . "\n【指示】\n" . $prompt;
 }
-return $fixedSeg. $prompt;
+return $fixedSeg . $prompt;
 };
 
 if ($route!== 'local') {
@@ -1344,8 +1403,9 @@ $curSeed = $seedText;
 $curHistory = $history;
 $prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
 // 最終量検査: 組み立て後のプロンプト全体を再計測し、超過したまま
-// 送らない。落とす順序は 知識ページ（末尾から）→話題の種→履歴
-// （古い往復から）。固定入力（ペルソナ・大原則）は削らない。
+// 送らない。落とす順序は、優先順位（原則 ＞ 知識 ＞ ペルソナ）に沿い、
+// 話題の種→履歴（古い往復から）→知識ページ（末尾から）の順とする。
+// 大原則は削らない。ペルソナは凝縮版で既に譲っている。
 while (true) {
 $m = shiori_measure_tokens($prompt);
 $meta['prompt_tokens'] = $m['tokens'];
@@ -1353,23 +1413,23 @@ $meta['token_method'] = $m['method'];
 if ($m['tokens'] <= SHIORI_CONTEXT_LIMIT - SHIORI_SAFETY_MARGIN) {
 break;
 }
-if ($selectedPages!== []) {
-$drop = array_pop($selectedPages);
-$meta['knowledge_tokens'] -= $drop['tokens']?? 0;
-array_pop($used);
-$prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
-continue;
-}
-if ($curSeed!== '') {
+if ($curSeed !== '') {
 $curSeed = '';
 $prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
 continue;
 }
-if ($curHistory!== '') {
+if ($curHistory !== '') {
 $lines = explode("\n", $curHistory);
 // 1往復は2行（相手の発言＋栞の返事）。古いものから落とす。
 array_splice($lines, 0, min(2, count($lines)));
 $curHistory = implode("\n", $lines);
+$prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
+continue;
+}
+if ($selectedPages !== []) {
+$drop = array_pop($selectedPages);
+$meta['knowledge_tokens'] -= $drop['tokens'] ?? 0;
+array_pop($used);
 $prompt = $assemble($selectedPages, '', $curSeed, $curHistory);
 continue;
 }
@@ -1689,6 +1749,12 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
         shiori_delib_save($db, $row, $delib, $actor, 'deliberation_started', ['viewpoints' => $delib['viewpoints'], 'partner_class' => $partnerClass]);
     }
     [$persona, $personaVersion] = shiori_load_persona();
+    // 審議もローカル経路: 承認済みの凝縮版があればペルソナはそちらを使う
+    // （優先順位 原則 ＞ 知識 ＞ ペルソナ。材料の下限保持を先に守る）。
+    [$condensedPersona] = shiori_load_persona_condensed($personaVersion);
+    if ($condensedPersona !== '') {
+        $persona = $condensedPersona;
+    }
     $orch = shiori_load_orchestration();
     $steps = shiori_delib_steps();
     $runStart = time();
@@ -1971,7 +2037,7 @@ function shiori_cmd_run(): int
         try {
             $db->prepare("UPDATE shiori_instructions SET task_id=?,lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
                 ->execute([$taskId, time() + SHIORI_LEASE_SECONDS, shiori_now_str(), $insId, (string) $row['execution_id'], (int) $row['generation']]);
-            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo, 'partner_class' => $partnerClass, 'knowledge_source' => $promptMeta['knowledge_source'], 'knowledge_tokens' => $promptMeta['knowledge_tokens'], 'prompt_tokens' => $promptMeta['prompt_tokens'], 'token_method' => $promptMeta['token_method'], 'budget_k' => $promptMeta['budget_k'], 'principles' => $promptMeta['principles']]);
+            shiori_audit($db, $insId, 'op-' . $insId . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'task_enqueued', ['task_id' => $taskId, 'knowledge' => $knowledgeFiles, 'persona' => $personaVersion, 'route' => $route, 'external_knowledge' => $route === 'codex', 'history_turns' => $historyTurns, 'topic_seed' => $seedInfo, 'partner_class' => $partnerClass, 'knowledge_source' => $promptMeta['knowledge_source'], 'knowledge_tokens' => $promptMeta['knowledge_tokens'], 'prompt_tokens' => $promptMeta['prompt_tokens'], 'token_method' => $promptMeta['token_method'], 'budget_k' => $promptMeta['budget_k'], 'principles' => $promptMeta['principles'], 'persona_edition' => $promptMeta['persona_edition'], 'derived_skipped' => $promptMeta['derived_skipped'] ?? null]);
             $db->exec('COMMIT');
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
