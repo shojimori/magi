@@ -1,0 +1,14 @@
+{
+    "format": 1,
+    "server": {
+        "name": "magi-mcp",
+        "version": "0.2.0"
+    },
+    "tools": {
+        "get_document": "67d1b94c8a4a015b25b6b1ab3ef813cc52cc6ea91ce450a96d2ea105a28c078d",
+        "list_documents": "799ea51b09eca3efe4d260779430f06379f84ac66c3606aa182e1ba6eb496c94",
+        "my_access": "1cf7e18fbb5d51b08fa23e8af6269e73a369d89f972c83e75617a18e12da9728",
+        "service_info": "18292c49ce0add38ec8ca98d19eafc3f11f3b2b0d2f7b3fb88b837319ff352d3"
+    },
+    "prompts": {}
+}

@@ -28,6 +28,16 @@ define('MAGI_RATE_LIMIT_STATE', '/var/magi/state/rate-limit-state.json');
 // 香里ヘルスチェック監視役（第一段階: 監視と通知のみ）の状態と追記型ログ。
 define('MAGI_KAORI_HEALTH_STATE', '/var/magi/state/kaori-health.json');
 define('MAGI_KAORI_HEALTH_LOG', '/var/magi/state/kaori-health-log.jsonl');
+// MCP結合（Phase 1A: 読み取り専用・公開集合のみ）。資格情報の正本は /etc/magi、
+// 公開文書の登録簿と監査はデーモン側（/var/magi）に置く。
+define('MAGI_MCP_CLIENTS_FILE', '/etc/magi/mcp-clients.json');
+define('MAGI_MCP_LINK_SECRET', '/etc/magi/mcp-link-secret');
+define('MAGI_MCP_MANIFEST_KEY', '/etc/magi/mcp-manifest-key.pem');
+define('MAGI_MCP_REGISTRY_DB', '/var/magi/db/mcp/registry.sqlite3');
+define('MAGI_MCP_STATE_DIR', '/var/magi/state/mcp-api');
+define('MAGI_MCP_AUDIT_LOG', '/var/magi/state/mcp-api/audit.jsonl');
+define('MAGI_MCP_API_HOST', '172.17.0.1');
+define('MAGI_MCP_API_PORT', 4521);
 define('MAGI_STATE_DIR', '/var/magi/state/webui');
 define('MAGI_WEBUI_DB', '/var/magi/db/webui/webui.sqlite3');
 define('MAGI_ASSETS_DIR', MAGI_STATE_DIR . '/assets');
