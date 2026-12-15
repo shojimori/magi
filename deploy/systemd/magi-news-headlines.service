@@ -1,0 +1,13 @@
+[Unit]
+Description=MAGI WebUI telop Yahoo News headlines fetcher (fetch shared with Shiori morning seed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=www-data
+ExecStart=/usr/bin/php /usr/local/Auto/magi/PHP/app/shiori-morning-seed.php news
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
