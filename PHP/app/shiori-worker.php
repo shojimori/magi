@@ -49,6 +49,19 @@
 // 対象外で、常時ローカル（closed）のまま（審議はピンチヒッター機能、
 // 日記は shiori-diary.php が設定を参照せず closed 固定）。
 //
+// 回答不能の規定（Mori提案・採用、2026-12-15）: モデルから答えが得られない
+// 場合に、無言や失敗表示のまま終わらせない。応答が空（empty_result）で
+// 既存のリトライでも回復しない場合は「回答不能です」と理由の分類を添えた
+// 返答を書き戻し、監査に unanswerable イベントとして残す。理由の分類は
+// ペルソナ設計の分類（能力／権限／情報／承認待ち／理由不明）に、技術分類
+// （文脈超過／モデル応答なし）を加えたものを使う。審議モードの統合では、
+// 文の途中で切れた統合文を成果物とせず、材料を切り詰めて1回だけ再試行し、
+// それでも完結しない場合は理由「文脈超過」で回答不能を返す。ローカル
+// ワーカーが文脈超過で要求自体を拒否した場合（HTTP 400、タスクは
+// rpc_error として失敗）も、理由「文脈超過」で同じ扱いとする。日記の経路
+// （shiori-diary.php）は本規定の対象外（生成失敗時は状態ファイルへ記録
+// する既存の仕組みがあるため）。
+//
 // 使い方:
 //   shiori-worker.php run      掃引→（停止中でなければ）1件実行または継続
 //   shiori-worker.php status   状態別の件数と停止状態（JSON）
@@ -305,7 +318,7 @@ function shiori_claim(PDO $db, string $actor): ?array
 
 // 実行権を保持したまま終端状態へ遷移させる（結果登録＋チャット反映＋監査を
 // 1トランザクションで）。実行権が一致しなければ何もしない。
-function shiori_finish(PDO $db, array $row, string $finalState, ?string $result, ?string $errorText, string $actor, string $event): bool
+function shiori_finish(PDO $db, array $row, string $finalState, ?string $result, ?string $errorText, string $actor, string $event, ?array $eventDetail = null): bool
 {
     // 成功した返答は、書き戻しの直前に字形だけを正規化する（異体字・
     // 旧字体・他言語字形→標準字形。意味は変えない。Mori決定 2026-12-15）。
@@ -327,7 +340,11 @@ function shiori_finish(PDO $db, array $row, string $finalState, ?string $result,
         $row['result'] = $result;
         $row['error_text'] = $errorText;
         shiori_reflect_chat($db, $row);
-        shiori_audit($db, (int) $row['id'], 'op-' . (int) $row['id'] . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, $event, ['task_id' => $row['task_id'] ?? null]);
+        $auditDetail = ['task_id' => $row['task_id'] ?? null];
+        if ($eventDetail !== null) {
+            $auditDetail = array_merge($auditDetail, $eventDetail);
+        }
+        shiori_audit($db, (int) $row['id'], 'op-' . (int) $row['id'] . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, $event, $auditDetail);
         if ($glyphDetail !== null) {
             shiori_audit($db, (int) $row['id'], 'op-' . (int) $row['id'] . '-' . (int) $row['generation'], (string) $row['execution_id'], $actor, 'glyph_normalized', ['task_id' => $row['task_id'] ?? null, 'count' => $glyphDetail['count'], 'pairs' => $glyphDetail['pairs']]);
         }
@@ -337,6 +354,72 @@ function shiori_finish(PDO $db, array $row, string $finalState, ?string $result,
         try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) {}
         throw $e;
     }
+}
+
+// 回答不能の理由分類: ペルソナ設計の「できません」の理由分類（能力／
+// 権限／情報／承認待ち／理由不明）に、技術的な分類（文脈超過／モデル
+// 応答なし）を加えたもの。キー => 表示名。
+function shiori_unanswerable_reasons(): array
+{
+    return [
+        'ability' => '能力',
+        'authority' => '権限',
+        'information' => '情報',
+        'awaiting_approval' => '承認待ち',
+        'unknown' => '理由不明',
+        'context_overflow' => '文脈超過',
+        'model_no_response' => 'モデル応答なし',
+    ];
+}
+
+// 回答不能の返答文（理由の分類を添える）。
+function shiori_unanswerable_text(string $reasonKey): string
+{
+    $reasons = shiori_unanswerable_reasons();
+    $label = $reasons[$reasonKey] ?? $reasons['unknown'];
+    return '回答不能です（理由：' . $label . '）';
+}
+
+// 回答不能の書き戻し: 返答として届いたものとして succeeded で記録し、
+// 監査には unanswerable イベントと理由分類を残す。無言・失敗表示で
+// 終わらせないための規定（Mori提案・採用、2026-12-15）。
+function shiori_finish_unanswerable(PDO $db, array $row, string $reasonKey, string $actor, ?array $extraDetail = null): bool
+{
+    $reasons = shiori_unanswerable_reasons();
+    $detail = ['reason' => $reasonKey, 'reason_label' => $reasons[$reasonKey] ?? $reasons['unknown']];
+    if ($extraDetail !== null) {
+        $detail = array_merge($detail, $extraDetail);
+    }
+    return shiori_finish($db, $row, 'succeeded', shiori_unanswerable_text($reasonKey), null, $actor, 'unanswerable', $detail);
+}
+
+// 統合文の切断検出（保守的）: ローカルLLMが文脈上限で推論を打ち切ると、
+// finish_kind=completed のまま文の途中で終わることがある（統制比較
+// 2026-12-15: 592字・914字の統合文が文節の途中で終了し、完了扱いに
+// なった）。正常な長文は文末記号で終わる（実測では、キューに残る正常な
+// 長文結果はすべて「。」で終わっていた）ため、一定以上の長さがありながら
+// 文末記号で終わらない場合だけを切断の疑いとする。短い回答は長さで
+// 除外し、正常な回答を誤検出しない。
+function shiori_integration_truncated(string $text): bool
+{
+    $text = trim($text);
+    if (mb_strlen($text) < 300) {
+        return false;
+    }
+    $last = mb_substr($text, -1);
+    $terminators = ['。', '．', '！', '？', '!', '?', '…', '」', '』', '）', '】', '〕', '〉', '》', '”', '’', '"', "'", 'ー', '〜', '～', '：', ':', '＊', '*'];
+    return !in_array($last, $terminators, true);
+}
+
+// ローカルワーカーが文脈超過で要求自体を受け付けなかったかどうか。
+// ローカルワーカー（Ollama）は、プロンプトが文脈サイズを超えると
+// HTTP 400 で拒否し、タスクは rpc_error として失敗する（実測:
+// "request (20974 tokens) exceeds the available context size (8192
+// tokens)"）。この文面がある場合だけを文脈超過と判定し、それ以外の
+// rpc_error（接続断など）とは混同しない。
+function shiori_is_context_error(?string $lastError): bool
+{
+    return $lastError !== null && $lastError !== '' && str_contains($lastError, 'exceeds the available context size');
 }
 
 function shiori_release_claim(PDO $db, array $row, string $actor): void
@@ -653,10 +736,10 @@ function shiori_task_row(int $taskId, ?string $mode = 'closed'): ?array
     // $mode が null の場合はモードで絞らない（会話の経路切替で投入した
     // タスクは、投入時のモードがどちらでも同じ規則で完了を待つため）。
     if ($mode === null) {
-        $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind,substr(mode,1,16) AS mode FROM tasks WHERE id=?");
+        $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind,substr(mode,1,16) AS mode,substr(last_error,1,300) AS last_error FROM tasks WHERE id=?");
         $st->execute([$taskId]);
     } else {
-        $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind,substr(mode,1,16) AS mode FROM tasks WHERE id=? AND mode=?");
+        $st = $q->prepare("SELECT substr(status,1,32) AS status,substr(result,1,20000) AS result,substr(finish_kind,1,64) AS finish_kind,substr(mode,1,16) AS mode,substr(last_error,1,300) AS last_error FROM tasks WHERE id=? AND mode=?");
         $st->execute([$taskId, $mode]);
     }
     $row = $st->fetch(PDO::FETCH_ASSOC);
@@ -695,7 +778,7 @@ function shiori_poll_task(PDO $db, array $row, int $taskId, ?string $mode = 'clo
             return ['outcome' => 'done', 'result' => $result, 'task_mode' => (string) ($t['mode'] ?? '')];
         }
         if ($status !== 'queued' && $status !== 'running') {
-            return ['outcome' => 'failed', 'finish_kind' => (string) ($t['finish_kind'] ?? ''), 'task_mode' => (string) ($t['mode'] ?? '')];
+            return ['outcome' => 'failed', 'finish_kind' => (string) ($t['finish_kind'] ?? ''), 'task_mode' => (string) ($t['mode'] ?? ''), 'last_error' => (string) ($t['last_error'] ?? '')];
         }
         if (time() >= $deadline) {
             $db->prepare("UPDATE shiori_instructions SET lease_until=?,updated_at=? WHERE id=? AND state='running' AND execution_id=? AND generation=?")
@@ -945,20 +1028,30 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
         }
         if ($res['outcome'] === 'empty' || $res['outcome'] === 'failed') {
             $isEmpty = $res['outcome'] === 'empty' || (string) ($res['finish_kind'] ?? '') === 'empty_result';
-            if ($step === 'integrate' && $isEmpty && empty($delib['integrate_retry'])) {
+            $isContext = !$isEmpty && shiori_is_context_error($res['last_error'] ?? null);
+            if ($step === 'integrate' && ($isEmpty || $isContext) && empty($delib['integrate_retry'])) {
                 // 統合は材料が最大で、ローカルLLMの推論が文脈上限に達して
                 // 本文が空になることがある（実測: 8192トークン上限）。
                 // 材料をさらに切り詰めて、1回だけ投入し直す。
                 $delib['integrate_retry'] = true;
                 $delib['current_task_id'] = null;
                 $row['task_id'] = null;
-                shiori_delib_save($db, $row, $delib, $actor, 'deliberation_integrate_retry', ['task_id' => $taskId]);
+                shiori_delib_save($db, $row, $delib, $actor, 'deliberation_integrate_retry', ['task_id' => $taskId, 'reason' => $isEmpty ? 'empty_result' : 'context_exceeded']);
                 continue;
             }
+            if ($isEmpty || $isContext) {
+                // 空のまま回復しない場合は、無言・失敗表示にせず回答不能を
+                // 返す（規定）。統合段の空振りは材料過大による文脈超過が
+                // 主因のため、その分類にする。文脈超過で要求自体が拒否
+                // された場合は、どの段でも文脈超過とする。
+                $reasonKey = ($isContext || $step === 'integrate') ? 'context_overflow' : 'model_no_response';
+                shiori_finish_unanswerable($db, $row, $reasonKey, $actor, ['step' => $step]);
+                shiori_notify_updated((int) $row['chat_id']);
+                echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => $reasonKey, 'step' => $step], JSON_UNESCAPED_UNICODE) . "\n";
+                return 0;
+            }
             $fk = (string) ($res['finish_kind'] ?? '');
-            $msg = $res['outcome'] === 'empty'
-                ? '審議の' . shiori_delib_step_label($step) . 'でローカルLLMの応答が空でした'
-                : '審議の' . shiori_delib_step_label($step) . 'でローカルLLMタスクが失敗しました' . ($fk !== '' ? '（' . $fk . '）' : '');
+            $msg = '審議の' . shiori_delib_step_label($step) . 'でローカルLLMタスクが失敗しました' . ($fk !== '' ? '（' . $fk . '）' : '');
             shiori_finish($db, $row, 'failed', null, $msg, $actor, 'failed');
             shiori_notify_updated((int) $row['chat_id']);
             echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'delib_task_failed', 'step' => $step], JSON_UNESCAPED_UNICODE) . "\n";
@@ -966,6 +1059,23 @@ function shiori_run_deliberation(PDO $db, array $row, string $actor): int
         }
         // done
         $text = (string) $res['result'];
+        if ($step === 'integrate' && shiori_integration_truncated($text)) {
+            if (empty($delib['integrate_retry'])) {
+                // 統合文が文の途中で切れている疑いが強い: 切れた文を成果物
+                // とせず、材料を切り詰めて1回だけ投入し直す。
+                $delib['integrate_retry'] = true;
+                $delib['current_task_id'] = null;
+                $row['task_id'] = null;
+                shiori_delib_save($db, $row, $delib, $actor, 'deliberation_integrate_retry', ['task_id' => $taskId, 'reason' => 'truncation_suspected']);
+                continue;
+            }
+            // 切り詰めても完結しない場合は、切れた文を成果物とせず
+            // 回答不能（理由：文脈超過）を返す（規定）。
+            shiori_finish_unanswerable($db, $row, 'context_overflow', $actor, ['step' => $step, 'detection' => 'truncated_text']);
+            shiori_notify_updated((int) $row['chat_id']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => 'context_overflow', 'step' => $step], JSON_UNESCAPED_UNICODE) . "\n";
+            return 0;
+        }
         if ($step === 'integrate') {
             $db->exec('BEGIN IMMEDIATE');
             try {
@@ -1120,13 +1230,30 @@ function shiori_cmd_run(): int
         return 0;
     }
     if ($res['outcome'] === 'empty') {
-        shiori_finish($db, $row, 'failed', null, (($res['task_mode'] ?? '') === 'open' ? 'Codexワーカーの応答が空でした' : 'ローカルLLMの応答が空でした'), $actor, 'failed');
-        echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'empty_result'], JSON_UNESCAPED_UNICODE) . "\n";
+        // 応答が空のままでは、無言・失敗表示にせず回答不能を返す（規定）。
+        shiori_finish_unanswerable($db, $row, 'model_no_response', $actor, ['route' => ($res['task_mode'] ?? '') === 'open' ? 'codex' : 'local']);
+        echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => 'model_no_response', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
         shiori_notify_updated((int) $row['chat_id']);
         return 0;
     }
     if ($res['outcome'] === 'failed') {
         $fk = (string) ($res['finish_kind'] ?? '');
+        if ($fk === 'empty_result') {
+            // デーモン側のリトライを尽くしても応答が空だった場合も、同じく
+            // 回答不能を返す（規定）。
+            shiori_finish_unanswerable($db, $row, 'model_no_response', $actor, ['route' => ($res['task_mode'] ?? '') === 'open' ? 'codex' : 'local']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => 'model_no_response', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
+            shiori_notify_updated((int) $row['chat_id']);
+            return 0;
+        }
+        if (($res['task_mode'] ?? '') === 'closed' && shiori_is_context_error($res['last_error'] ?? null)) {
+            // 文脈超過でモデルが要求自体を受け付けなかった場合も、失敗表示に
+            // せず回答不能（理由：文脈超過）を返す（規定）。
+            shiori_finish_unanswerable($db, $row, 'context_overflow', $actor, ['route' => 'local']);
+            echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'unanswerable', 'reason' => 'context_overflow', 'task_id' => $taskId], JSON_UNESCAPED_UNICODE) . "\n";
+            shiori_notify_updated((int) $row['chat_id']);
+            return 0;
+        }
         shiori_finish($db, $row, 'failed', null, (($res['task_mode'] ?? '') === 'open' ? 'Codexワーカータスクが失敗しました' : 'ローカルLLMタスクが失敗しました') . ($fk !== '' ? '（' . $fk . '）' : ''), $actor, 'failed');
         shiori_notify_updated((int) $row['chat_id']);
         echo json_encode(['ok' => true, 'instruction' => $insId, 'state' => 'failed', 'reason' => 'task_failed'], JSON_UNESCAPED_UNICODE) . "\n";
